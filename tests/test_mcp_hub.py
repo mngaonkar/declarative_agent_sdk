@@ -106,6 +106,22 @@ class TestFailures:
         finally:
             hub.close()
 
+    def test_a_server_missing_a_variable_is_left_out_not_the_agent(self, ws, monkeypatch):
+        """The incident: attaching GitHub before its token was set stopped the agent
+        from starting at all ('spawn error')."""
+        monkeypatch.delenv("FX_UNSET_TOKEN", raising=False)
+        hub = start({
+            **fixture_server("needs_token", env={"TOKEN": "${FX_UNSET_TOKEN}"}),
+            **fixture_server("fine", tools=["echo"]),
+        }, ws)
+        try:
+            status = {s["name"]: s for s in hub.status()}
+            assert not status["needs_token"]["connected"]
+            assert "FX_UNSET_TOKEN not set" in status["needs_token"]["error"]
+            assert [t.name for t in hub.tools] == ["fine__echo"]
+        finally:
+            hub.close()
+
     def test_a_dead_server_is_reconnected(self, ws):
         hub = start(fixture_server(timeout=5), ws)
         try:
@@ -209,6 +225,23 @@ mcp_servers:
         body = TestClient(AIAgentServer(agent, port=8126).app).get("/mcp").json()
         (server,) = body["servers"]
         assert server["name"] == "fx" and server["connected"] and "add" in server["tools"]
+
+    def test_the_agent_starts_while_a_token_is_missing(self, tmp_path, monkeypatch):
+        from declarative_agent_sdk.core.agent_factory import AgentFactory
+        monkeypatch.delenv("GITHUB_MCP_SERVER_TOKEN", raising=False)
+        agent = AgentFactory.from_dict({
+            "name": "master", "agent_framework": "lean", "provider": "vllm", "model": "m",
+            "endpoint": {"url": "http://127.0.0.1:9/v1"},
+            "workspace_directory": str(tmp_path / "ws"),
+            "skills_directory": str(tmp_path / "skills"),
+            "board_mcp_servers": {"github-mcp-server": {
+                "transport": "http", "url": "https://api.githubcopilot.com/mcp/",
+                "headers": {"Authorization": "Bearer ${GITHUB_MCP_SERVER_TOKEN}"}}}})
+        try:
+            (server,) = agent.mcp.status()
+            assert not server["connected"] and "GITHUB_MCP_SERVER_TOKEN" in server["error"]
+        finally:
+            agent.mcp.close()
 
     def test_no_servers_no_hub(self, tmp_path):
         from declarative_agent_sdk.core.agent_factory import AgentFactory

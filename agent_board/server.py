@@ -1340,8 +1340,9 @@ def create_app(cp: "ControlPlane") -> Starlette:
             names = set(await in_thread(driver.env_names, machine, prefix))
             missing = [v for v in mcp_catalog.referenced_vars(server["spec"]) if v not in names]
             if missing:
-                warnings.append(f"{', '.join(missing)} not set in this agent's .env — use "
-                                "Set… on the MCP tab")
+                warnings.append(f"{', '.join(missing)} not set in this agent's .env — the "
+                                "server stays off (the agent runs without it) until you "
+                                "use Set… on the MCP tab")
             files = await in_thread(driver.read_agent_files, machine, prefix)
             if server["name"] in mcp_catalog.hand_written(files["yaml"]):
                 warnings.append(f"agent.yaml already has a hand-written '{server['name']}' "

@@ -39,6 +39,9 @@ class McpServerConfig:
     approval: str = "false"                    # false | true | destructive
     timeout: float = DEFAULT_TIMEOUT
     startup_timeout: float = DEFAULT_STARTUP_TIMEOUT
+    # ${NAME}s the environment does not set (MCP-CFG-3). Such a server is not
+    # started; the agent starts without it.
+    missing: List[str] = field(default_factory=list)
 
     def describe(self) -> str:
         """Where the server is, for logs. Never headers or env values (tokens)."""
@@ -47,23 +50,30 @@ class McpServerConfig:
         return f"{self.transport}: {self.url}"
 
 
-def _expand(value: Any, where: str, env: Mapping[str, str], workspace: str) -> Any:
-    """Fill ${NAME} from the environment (MCP-CFG-3), in strings, lists and maps."""
+def _expand(value: Any, env: Mapping[str, str], workspace: str, missing: List[str]) -> Any:
+    """
+    Fill ${NAME} from the environment (MCP-CFG-3), in strings, lists and maps.
+
+    A name the environment does not set is left as written and added to
+    ``missing``: that one server is then not started, rather than the whole
+    agent failing to build — a token set after attaching must not take the
+    agent down until then.
+    """
     if isinstance(value, str):
         def swap(match: "re.Match[str]") -> str:
             name = match.group(1)
             if name == "WORKSPACE":
                 return workspace
             if name not in env or env[name] == "":
-                raise McpConfigError(
-                    f"{where} uses ${{{name}}}, which is not set — add {name} to "
-                    "the agent's .env")
+                if name not in missing:
+                    missing.append(name)
+                return match.group(0)
             return env[name]
         return VAR_RE.sub(swap, value)
     if isinstance(value, list):
-        return [_expand(item, f"{where}[{i}]", env, workspace) for i, item in enumerate(value)]
+        return [_expand(item, env, workspace, missing) for item in value]
     if isinstance(value, dict):
-        return {str(k): _expand(v, f"{where}.{k}", env, workspace) for k, v in value.items()}
+        return {str(k): _expand(v, env, workspace, missing) for k, v in value.items()}
     return value
 
 
@@ -125,7 +135,8 @@ def parse_mcp_servers(raw: Any, env: Mapping[str, str], workspace: str,
             raise McpConfigError(f"{where} must be a mapping of settings")
         if settings.get("enabled", True) is False:
             continue
-        settings = _expand(settings, where, env, workspace)
+        missing: List[str] = []
+        settings = _expand(settings, env, workspace, missing)
         transport = str(settings.get("transport") or "").lower()
         if transport not in TRANSPORTS:
             raise McpConfigError(f"{where}.transport must be one of: {', '.join(TRANSPORTS)}")
@@ -154,5 +165,6 @@ def parse_mcp_servers(raw: Any, env: Mapping[str, str], workspace: str,
             raise McpConfigError(f"{where}: an {transport} server needs an http(s) url")
         if server.cwd and base_dir and not Path(server.cwd).is_absolute():
             server.cwd = str((Path(base_dir) / server.cwd).resolve())
+        server.missing = missing
         servers.append(server)
     return servers

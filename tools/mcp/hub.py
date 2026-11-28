@@ -215,11 +215,19 @@ class McpHub:
         return asyncio.run_coroutine_threadsafe(coro, self._loop)
 
     async def _start_all(self) -> None:
+        startable = []
         for server in self._servers.values():
             server.settled, server.restart, server.stop = (
                 asyncio.Event(), asyncio.Event(), asyncio.Event())
+            if server.config.missing:
+                # MCP-CFG-3: not started, the rest of the agent carries on.
+                names = ", ".join(server.config.missing)
+                server.error = (f"not started: {names} not set in the agent's .env — "
+                                "set it (on agent-board: Set… on the MCP tab)")
+                continue
             server.task = asyncio.create_task(self._hold(server))
-        await asyncio.gather(*(self._settle(s) for s in self._servers.values()))
+            startable.append(server)
+        await asyncio.gather(*(self._settle(s) for s in startable))
         self._index_tools()
 
     async def _settle(self, server: _Server) -> None:
@@ -360,6 +368,8 @@ class McpHub:
 
     async def _call(self, tool: McpTool, arguments: Dict[str, Any]) -> str:
         server = self._servers[tool.server]
+        if server.config.missing:
+            return f"Error: MCP server {tool.server!r} is {server.error}"
         timeout = server.config.timeout
         for attempt in (1, 2):
             if server.session is None and not await self._reconnect(server):

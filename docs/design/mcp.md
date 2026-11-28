@@ -56,8 +56,11 @@ mcp_servers:
   `sse` need `url`, optionally `headers`.
 - MCP-CFG-3: `${NAME}` in any string value is replaced from the agent's
   environment (its `.env`), so tokens never sit in `agent.yaml`. `${WORKSPACE}`
-  is the agent's workspace directory. An unset variable is a config error
-  naming it, not an empty string.
+  is the agent's workspace directory. An unset variable is never an empty
+  string: the server is recorded with what is `missing` and is not started,
+  and its status says which names to set. The agent itself still builds and
+  starts — attaching a server before its token is set once stopped the whole
+  agent ("spawn error").
 - MCP-CFG-4: `tools` is an allowlist of the server's tool names; omitted means
   all of them. A listed name the server does not have is a warning naming the
   ones it does have.

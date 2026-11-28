@@ -73,10 +73,18 @@ class TestRefused:
         with pytest.raises(McpConfigError, match="put the name in quotes"):
             parse(raw)
 
-    def test_an_unset_variable_names_itself(self):
-        with pytest.raises(McpConfigError, match=r"\$\{GH_TOKEN\}.*add GH_TOKEN"):
-            parse({"github": {"transport": "http", "url": "https://a",
-                              "headers": {"Authorization": "Bearer ${GH_TOKEN}"}}})
+    def test_an_unset_variable_marks_the_server_instead_of_failing(self):
+        """Attaching before the token is set must not stop the agent building."""
+        (server,) = parse({"github": {"transport": "http", "url": "https://a",
+                                      "headers": {"Authorization": "Bearer ${GH_TOKEN}"}}})
+        assert server.missing == ["GH_TOKEN"]
+        assert server.headers == {"Authorization": "Bearer ${GH_TOKEN}"}   # left as written
+
+    def test_a_set_variable_leaves_nothing_missing(self):
+        (server,) = parse({"github": {"transport": "http", "url": "https://a",
+                                      "headers": {"Authorization": "Bearer ${GH_TOKEN}"}}},
+                          env={"GH_TOKEN": "t"})
+        assert server.missing == []
 
 
 def test_without_the_extra_the_message_says_what_to_install(monkeypatch):
