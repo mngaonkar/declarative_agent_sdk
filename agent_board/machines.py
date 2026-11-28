@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional
 from declarative_agent_sdk.core.agent_logging import get_logger
 from declarative_agent_sdk.core.board_env import board_env
 from declarative_agent_sdk.agent_board.logbook import tail_lines
+from declarative_agent_sdk.agent_board.store import board_home
 
 logger = get_logger(__name__)
 
@@ -340,17 +341,20 @@ class MachineDriver:
                 # uses ~/.local/bin, which an SSH command's PATH usually lacks.
                 'PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin"; '
                 "uname -s; command -v uv >/dev/null 2>&1 && echo uv-ok || echo uv-missing; "
+                # What most stdio MCP servers run through (MCP-BOARD-4).
+                "for r in npx uvx; do command -v $r >/dev/null 2>&1 && echo runner-$r; done; "
                 f"echo {_IFACE_MARK}; {_LIST_INTERFACES}",
                 timeout=30,
             )
         except MachineError as exc:
-            return {"ok": False, "os": "", "uv": False, "interfaces": [],
+            return {"ok": False, "os": "", "uv": False, "interfaces": [], "runners": None,
                     "error": exc.detail()}
 
         head, _, iface_block = out.partition(_IFACE_MARK)
         lines = [line.strip() for line in head.splitlines() if line.strip()]
         os_kind = lines[0] if lines else ""
         has_uv = "uv-ok" in lines
+        runners = [line[len("runner-"):] for line in lines if line.startswith("runner-")]
         interfaces = _parse_interfaces(iface_block)
 
         # If the listing came back empty or missed it, the address this driver
@@ -368,6 +372,7 @@ class MachineDriver:
             "os": os_kind,
             "uv": has_uv,
             "interfaces": interfaces,
+            "runners": runners,
             "error": "" if has_uv else (
                 "uv is not installed on this machine — install.sh requires it "
                 "(https://astral.sh/uv); pip cannot resolve the SDK's dependencies"
@@ -411,7 +416,7 @@ class MachineDriver:
         restricts the agent name to [a-z0-9_-], so nothing else needs escaping.
         """
         if self._is_local(machine):
-            directory = Path(os.path.expanduser("~")) / ".agent-board"
+            directory = board_home()
             return f'"{directory}"', f'"{directory / ("env." + name)}"'
         return f'"{REMOTE_HOME}"', f'"{REMOTE_HOME}/env.{name}"'
 
@@ -434,7 +439,7 @@ class MachineDriver:
                 "working tree to build a wheel from — create the agent with SDK "
                 "source 'git' instead"
             )
-        out = Path(os.path.expanduser("~")) / ".agent-board" / "wheels"
+        out = board_home() / "wheels"
         out.mkdir(parents=True, exist_ok=True)
 
         if force:

@@ -40,6 +40,7 @@ from declarative_agent_sdk.agent_board import config as agent_config
 from declarative_agent_sdk.agent_board import catalog as model_catalog
 from declarative_agent_sdk.agent_board import metrics as model_metrics
 from declarative_agent_sdk.agent_board import logbook
+from declarative_agent_sdk.agent_board import mcp_catalog
 from declarative_agent_sdk.agent_board.machines import (
     MachineDriver, MachineError, key_name_for,
 )
@@ -376,7 +377,8 @@ def create_app(cp: "ControlPlane") -> Starlette:
         await in_thread(
             store.set_machine_status, int(machine["id"]),
             "ready" if probe.get("uv") else "no-uv",
-            probe.get("error", ""), probe.get("os", ""), probe.get("interfaces"))
+            probe.get("error", ""), probe.get("os", ""), probe.get("interfaces"),
+            probe.get("runners"))
         return [str(i.get("address") or "") for i in probe.get("interfaces") or []]
 
     async def bind_problem(machine: Dict[str, Any], host: str) -> Optional[str]:
@@ -515,6 +517,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
             store.set_machine_status, int(machine["id"]),
             "ready" if probe["ok"] and probe["uv"] else ("unreachable" if not probe["ok"] else "no-uv"),
             probe.get("error", ""), probe.get("os", ""), probe.get("interfaces"),
+            probe.get("runners"),
         )
         if probe["ok"]:
             try:
@@ -535,6 +538,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
             store.set_machine_status, int(machine["id"]),
             "ready" if probe["ok"] and probe["uv"] else ("unreachable" if not probe["ok"] else "no-uv"),
             probe.get("error", ""), probe.get("os", ""), probe.get("interfaces"),
+            probe.get("runners"),
         )
         bus.publish({"type": "machines"})
         return JSONResponse({"probe": probe, "machine": store.machine(int(machine["id"]))})
@@ -557,6 +561,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
                 store.set_machine_status, int(machine["id"]),
                 "ready" if probe["uv"] else "no-uv",
                 probe.get("error", ""), probe.get("os", ""), probe.get("interfaces"),
+            probe.get("runners"),
             )
             bus.publish({"type": "machines"})
         return JSONResponse({
@@ -963,7 +968,10 @@ def create_app(cp: "ControlPlane") -> Starlette:
         # Two different questions, so two different sources: the agent knows
         # how much history it prefixes to a request, the server knows what it
         # did with the one it received.
-        contexts = await model_metrics.contexts_for(agents)
+        contexts, mcps = await asyncio.gather(
+            model_metrics.contexts_for(agents), model_metrics.mcps_for(agents))
+        # The router reads this for prompts and the 'safe' level (MCP-BOARD-2/3).
+        router.remember_mcp(mcps)
         groups: Dict[str, Any] = {}
         for agent in agents:
             endpoint = str(agent.get("endpoint") or "")
@@ -998,6 +1006,8 @@ def create_app(cp: "ControlPlane") -> Starlette:
             # Flat, keyed by agent id, so the agents table can show a context
             # column without walking the grouping.
             "contexts": {str(k): v for k, v in contexts.items()},
+            # Each agent's MCP servers, keyed by agent id (MCP-BOARD-1).
+            "mcp": {str(k): v for k, v in mcps.items()},
         })
 
     @guard
@@ -1233,6 +1243,30 @@ def create_app(cp: "ControlPlane") -> Starlette:
         return JSONResponse({"auto_approve": level})
 
     @guard
+    async def set_primary(request: Request) -> Response:
+        """
+        Make a member the channel's primary agent, or clear it with
+        ``agent_id: null`` (ROUTER-PRIMARY-1). Said in the channel, so the
+        transcript shows where unaddressed messages went from then on.
+        """
+        channel_id = int(request.path_params["channel_id"])
+        if store.channel(channel_id) is None:
+            raise LookupError("no such channel")
+        payload = await body(request)
+        raw = payload.get("agent_id")
+        agent_id = int(raw) if raw not in (None, "", 0) else None
+        await in_thread(store.set_channel_primary, channel_id, agent_id)
+        if agent_id is None:
+            note = "No primary agent: a message needs an @mention to reach anyone."
+        else:
+            agent = store.agent(agent_id) or {}
+            note = (f"Primary agent: @{agent.get('qualified') or agent.get('name')} — "
+                    "messages without an @mention go to it.")
+        router._post(channel_id, "system", "system", note)
+        bus.publish({"type": "channels"})
+        return JSONResponse({"primary_agent_id": agent_id})
+
+    @guard
     async def resolve_approval(request: Request) -> Response:
         payload = await body(request)
         approval_id = str(request.path_params["approval_id"])
@@ -1241,6 +1275,292 @@ def create_app(cp: "ControlPlane") -> Starlette:
         return JSONResponse({"resolved": approval_id})
 
     # -- settings ---------------------------------------------------------
+
+    # ------------------------------------------------------------ MCP catalog
+    # docs/design/mcp.md, MCP-CAT-*. Definitions live here; an agent's attached
+    # entries are written into its agent.yaml (board_mcp_servers) and it is
+    # restarted. Secret values pass through to agents' .env files only.
+
+    def _mcp_view(server: Dict[str, Any]) -> Dict[str, Any]:
+        links = store.mcp_links(server_id=int(server["id"]))
+        return {
+            **server,
+            "vars": mcp_catalog.referenced_vars(server["spec"]),
+            "runner": mcp_catalog.runner_for(server["spec"]),
+            "agents": [{"agent_id": l["agent_id"], "overrides": l["overrides"]} for l in links],
+        }
+
+    def _mcp_entry(payload: Dict[str, Any]) -> "tuple[str, Dict[str, Any]]":
+        name = str(payload.get("name") or "").strip()
+        spec = mcp_catalog.check(name, mcp_catalog.clean_spec(payload.get("spec") or {}))
+        return name, spec
+
+    def _overrides(raw: Any) -> Dict[str, Any]:
+        raw = raw if isinstance(raw, dict) else {}
+        overrides: Dict[str, Any] = {}
+        tools = raw.get("tools")
+        if isinstance(tools, str):
+            tools = [t.strip() for t in tools.split(",") if t.strip()]
+        if tools:
+            if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
+                raise ValueError("tools must be a list of tool names")
+            overrides["tools"] = tools
+        approval = str(raw.get("approval") or "").strip().lower()
+        if approval:
+            if approval not in ("false", "true", "destructive"):
+                raise ValueError("approval must be false, true or destructive")
+            overrides["approval"] = approval
+        return overrides
+
+    async def sync_agent_mcp(agent_id: int) -> Dict[str, Any]:
+        """
+        Write an agent's attached entries into its agent.yaml and restart it
+        (MCP-CAT-6). An agent already up to date is left alone (MCP-CAT-10).
+        """
+        agent, machine = _agent_and_machine(agent_id)
+        result: Dict[str, Any] = {"agent_id": agent_id,
+                                  "agent": agent.get("qualified") or agent["name"],
+                                  "ok": False, "changed": False}
+        try:
+            prefix = str(agent["prefix"] or "")
+            files = await in_thread(driver.read_agent_files, machine, prefix)
+            wanted = mcp_catalog.board_servers(await in_thread(store.mcp_links, agent_id))
+            if mcp_catalog.current(files["yaml"]) == wanted:
+                result["ok"] = True
+                return result
+            text = mcp_catalog.apply(files["yaml"], wanted)
+            await in_thread(driver.write_agent_files, machine, prefix, text, None)
+            result["changed"] = True
+            outcome = await in_thread(
+                driver.supervisor_action, machine, prefix, agent["name"], "restart")
+            result["ok"] = bool(outcome.get("ok"))
+            if not outcome.get("ok"):
+                result["error"] = ("agent.yaml saved, but the restart failed: "
+                                   f"{str(outcome.get('output', ''))[:300]}")
+        except MachineError as exc:
+            result["error"] = exc.detail()
+        except (agent_config.ConfigError, LookupError, ValueError) as exc:
+            result["error"] = str(exc)
+        logger.info(f"mcp: synced {result['agent']}: "
+                    f"{'changed' if result['changed'] else 'unchanged'}"
+                    f"{', ' + result['error'] if result.get('error') else ''}")
+        return result
+
+    async def _sync_attached(server_id: int) -> List[Dict[str, Any]]:
+        agent_ids = sorted({int(l["agent_id"]) for l in store.mcp_links(server_id=server_id)})
+        return list(await asyncio.gather(*(sync_agent_mcp(a) for a in agent_ids)))
+
+    async def _attach_warnings(agent: Dict[str, Any], machine: Dict[str, Any],
+                               server: Dict[str, Any]) -> List[str]:
+        """What may stop this server working on this agent (MCP-CAT-8)."""
+        warnings: List[str] = []
+        runner = mcp_catalog.runner_for(server["spec"])
+        found = machine.get("runners")
+        if runner and isinstance(found, list) and found and runner not in found:
+            warnings.append(f"{runner} was not found on {machine['name']} when it was last "
+                            f"tested — install it there, or this server will not start")
+        prefix = str(agent["prefix"] or "")
+        try:
+            names = set(await in_thread(driver.env_names, machine, prefix))
+            missing = [v for v in mcp_catalog.referenced_vars(server["spec"]) if v not in names]
+            if missing:
+                warnings.append(f"{', '.join(missing)} not set in this agent's .env — the "
+                                "server stays off (the agent runs without it) until you "
+                                "use Set… on the MCP tab")
+            files = await in_thread(driver.read_agent_files, machine, prefix)
+            if server["name"] in mcp_catalog.hand_written(files["yaml"]):
+                warnings.append(f"agent.yaml already has a hand-written '{server['name']}' "
+                                "server, which is used instead of this one")
+        except MachineError as exc:
+            warnings.append(f"could not check the agent's files: {exc}")
+        return warnings
+
+    # Every official server, gathered once per 10 minutes (MCP-CAT-14).
+    official_cache: Dict[str, Any] = {"at": 0.0, "servers": []}
+
+    async def _registry_page(client: Any, params: Dict[str, str]) -> Dict[str, Any]:
+        reply = await client.get(mcp_catalog.REGISTRY_URL, params=params)
+        reply.raise_for_status()
+        return reply.json()
+
+    async def _official_servers(client: Any) -> List[Dict[str, Any]]:
+        if time.time() - official_cache["at"] < 600 and official_cache["servers"]:
+            return official_cache["servers"]
+        namespaces = sorted(mcp_catalog.OFFICIAL_PUBLISHERS)
+        pages = await asyncio.gather(*(
+            _registry_page(client, {"limit": "100", "version": "latest", "search": ns})
+            for ns in namespaces), return_exceptions=True)
+        found: Dict[str, Dict[str, Any]] = {}
+        for page in pages:
+            if isinstance(page, BaseException):
+                continue                    # one vendor's search failing hides only it
+            for item in page.get("servers") or []:
+                entry = mcp_catalog.registry_entry(item)
+                if entry["publisher"] and entry["status"] != "deleted":
+                    found[entry["name"]] = entry
+        servers = sorted(found.values(), key=lambda e: (e["publisher"].lower(), e["name"]))
+        if servers:
+            official_cache.update(at=time.time(), servers=servers)
+        return servers
+
+    @guard
+    async def search_mcp_registry(request: Request) -> Response:
+        """
+        Search the official MCP Registry and offer each result as ready
+        catalog specs (MCP-CAT-13). ``official=1`` searches only servers their
+        vendor published (MCP-CAT-14), on the board: the registry ranks a
+        vendor's own server below dozens of third-party ones, so asking it for
+        "github" never reached GitHub's.
+        Only the search words and the page cursor are sent; nothing is added
+        to the catalog from here.
+        """
+        search = str(request.query_params.get("search") or "").strip()[:100]
+        cursor = str(request.query_params.get("cursor") or "").strip()[:300]
+        official = str(request.query_params.get("official") or "") in ("1", "true")
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20)) as client:
+                if official:
+                    words = search.lower().split()
+
+                    def text(s: Dict[str, Any]) -> str:
+                        # Not the namespace: every io.github.* name contains "github".
+                        return " ".join((s["name"].split("/", 1)[-1], s["title"],
+                                         s["description"], s["publisher"])).lower()
+
+                    matches = [s for s in await _official_servers(client)
+                               if all(w in text(s) for w in words)]
+                    # The vendor named in the search comes first.
+                    matches.sort(key=lambda s: not any(
+                        w in s["publisher"].lower() for w in words))
+                    return JSONResponse({"servers": matches, "next": ""})
+                params = {"limit": "30", "version": "latest"}
+                if search:
+                    params["search"] = search
+                if cursor:
+                    params["cursor"] = cursor
+                data = await _registry_page(client, params)
+        except Exception as exc:  # noqa: BLE001 — reported to the page
+            return JSONResponse({"error": f"could not read the MCP Registry: "
+                                          f"{type(exc).__name__}: {exc}"}, status_code=502)
+        servers = [mcp_catalog.registry_entry(item) for item in data.get("servers") or []
+                   if isinstance(item, dict)]
+        servers = [s for s in servers if s["status"] != "deleted"]
+        return JSONResponse({"servers": servers,
+                             "next": (data.get("metadata") or {}).get("nextCursor") or ""})
+
+    @guard
+    async def list_mcp(request: Request) -> Response:
+        servers = await in_thread(store.mcp_servers)
+        return JSONResponse({"servers": [_mcp_view(s) for s in servers],
+                             "presets": mcp_catalog.PRESETS})
+
+    @guard
+    async def create_mcp(request: Request) -> Response:
+        name, spec = _mcp_entry(await body(request))
+        server = await in_thread(store.add_mcp_server, name, spec)
+        bus.publish({"type": "mcp"})
+        return JSONResponse({"server": _mcp_view(server)})
+
+    @guard
+    async def update_mcp(request: Request) -> Response:
+        """Change an entry; with ``sync``, rewrite and restart attached agents (MCP-CAT-9)."""
+        server_id = int(request.path_params["server_id"])
+        if store.mcp_server(server_id) is None:
+            raise LookupError("no such MCP server")
+        payload = await body(request)
+        name, spec = _mcp_entry(payload)
+        server = await in_thread(store.update_mcp_server, server_id, name, spec)
+        synced = await _sync_attached(server_id) if payload.get("sync") else []
+        bus.publish({"type": "mcp"})
+        return JSONResponse({"server": _mcp_view(server), "synced": synced})
+
+    @guard
+    async def delete_mcp(request: Request) -> Response:
+        """Detach from every agent (rewriting each), then forget the entry (MCP-CAT-9)."""
+        server_id = int(request.path_params["server_id"])
+        if store.mcp_server(server_id) is None:
+            raise LookupError("no such MCP server")
+        agent_ids = sorted({int(l["agent_id"]) for l in store.mcp_links(server_id=server_id)})
+        for agent_id in agent_ids:
+            await in_thread(store.detach_mcp, agent_id, server_id)
+        synced = list(await asyncio.gather(*(sync_agent_mcp(a) for a in agent_ids)))
+        await in_thread(store.delete_mcp_server, server_id)
+        bus.publish({"type": "mcp"})
+        return JSONResponse({"deleted": server_id, "synced": synced})
+
+    @guard
+    async def set_mcp_secret(request: Request) -> Response:
+        """
+        Put one ${NAME}'s value into every attached agent's .env and restart
+        them (MCP-CAT-3). The value is never stored here and never returned.
+        """
+        server_id = int(request.path_params["server_id"])
+        server = store.mcp_server(server_id)
+        if server is None:
+            raise LookupError("no such MCP server")
+        payload = await body(request)
+        name = str(payload.get("name") or "")
+        value = str(payload.get("value") or "")
+        if name not in mcp_catalog.referenced_vars(server["spec"]):
+            raise ValueError(f"'{name}' is not a ${{NAME}} this server uses")
+        if not value:
+            raise ValueError("a value is needed")
+        results = []
+        for link in store.mcp_links(server_id=server_id):
+            agent, machine = _agent_and_machine(int(link["agent_id"]))
+            entry: Dict[str, Any] = {"agent_id": agent["id"],
+                                     "agent": agent.get("qualified") or agent["name"]}
+            try:
+                prefix = str(agent["prefix"] or "")
+                await in_thread(driver.set_env_var, machine, prefix, name, value)
+                outcome = await in_thread(
+                    driver.supervisor_action, machine, prefix, agent["name"], "restart")
+                entry["ok"] = bool(outcome.get("ok"))
+                if not outcome.get("ok"):
+                    entry["error"] = "set, but the restart failed"
+            except MachineError as exc:
+                entry.update(ok=False, error=str(exc))
+            results.append(entry)
+        logger.info(f"mcp: set {name} for {server['name']} on {len(results)} agent(s)")
+        return JSONResponse({"name": name, "agents": results})
+
+    @guard
+    async def get_agent_mcp(request: Request) -> Response:
+        """An agent's attached entries, with the catalog to choose from (MCP-CAT-12)."""
+        agent_id = int(request.path_params["agent_id"])
+        _agent_and_machine(agent_id)
+        links = await in_thread(store.mcp_links, agent_id)
+        servers = await in_thread(store.mcp_servers)
+        return JSONResponse({
+            "attached": [{"server_id": l["server_id"], "name": l["name"],
+                          "overrides": l["overrides"]} for l in links],
+            "catalog": [_mcp_view(s) for s in servers],
+        })
+
+    @guard
+    async def attach_agent_mcp(request: Request) -> Response:
+        """Attach an entry (or change its overrides), then sync the agent (MCP-CAT-5)."""
+        agent_id = int(request.path_params["agent_id"])
+        agent, machine = _agent_and_machine(agent_id)
+        payload = await body(request)
+        server = store.mcp_server(int(payload.get("server_id") or 0))
+        if server is None:
+            raise LookupError("no such MCP server")
+        overrides = _overrides(payload.get("overrides"))
+        await in_thread(store.attach_mcp, agent_id, int(server["id"]), overrides)
+        warnings = await _attach_warnings(agent, machine, server)
+        synced = await sync_agent_mcp(agent_id)
+        bus.publish({"type": "mcp"})
+        return JSONResponse({"synced": synced, "warnings": warnings})
+
+    @guard
+    async def detach_agent_mcp(request: Request) -> Response:
+        agent_id = int(request.path_params["agent_id"])
+        _agent_and_machine(agent_id)
+        await in_thread(store.detach_mcp, agent_id, int(request.path_params["server_id"]))
+        synced = await sync_agent_mcp(agent_id)
+        bus.publish({"type": "mcp"})
+        return JSONResponse({"synced": synced})
 
     @guard
     async def get_settings(request: Request) -> Response:
@@ -1526,7 +1846,18 @@ def create_app(cp: "ControlPlane") -> Starlette:
         Route("/api/channels/{channel_id:int}/halt", set_halt, methods=["POST"]),
         Route("/api/channels/{channel_id:int}/auto-approve",
               set_auto_approve, methods=["POST"]),
+        Route("/api/channels/{channel_id:int}/primary", set_primary, methods=["PUT"]),
         Route("/api/approvals/{approval_id}", resolve_approval, methods=["POST"]),
+        Route("/api/mcp", list_mcp),
+        Route("/api/mcp/registry", search_mcp_registry),
+        Route("/api/mcp", create_mcp, methods=["POST"]),
+        Route("/api/mcp/{server_id:int}", update_mcp, methods=["PUT"]),
+        Route("/api/mcp/{server_id:int}", delete_mcp, methods=["DELETE"]),
+        Route("/api/mcp/{server_id:int}/secret", set_mcp_secret, methods=["POST"]),
+        Route("/api/agents/{agent_id:int}/mcp", get_agent_mcp),
+        Route("/api/agents/{agent_id:int}/mcp", attach_agent_mcp, methods=["POST"]),
+        Route("/api/agents/{agent_id:int}/mcp/{server_id:int}", detach_agent_mcp,
+              methods=["DELETE"]),
         Route("/api/settings", get_settings),
         Route("/api/settings", put_settings, methods=["PUT"]),
         Route("/api/board/say", board_say, methods=["POST"]),

@@ -70,10 +70,26 @@ switch, and streams everything to browsers through `EventBus` (SSE).
   a `PendingApproval` shown in the channel with the tool and its arguments.
   The answer is sent back to the same task and the turn continues.
 - ROUTER-APPR-2: Channel auto-approve: `safe` approves everything except shell
-  tools (`exec_command`, `exec_async`, `check_exec_async`, `run_script`);
-  `all` approves everything. Auto-approvals are posted in the channel.
+  tools (`exec_command`, `exec_async`, `check_exec_async`, `run_script`),
+  which it denies, and destructive MCP tools, which it leaves to a person
+  (MCP-BOARD-3); `all` approves everything. Auto-approvals are posted in the
+  channel.
+- ROUTER-MCP-1: `remember_mcp` keeps each agent's last `/mcp` reading, used
+  for prompts and the `safe` level (MCP-BOARD-2, MCP-BOARD-3).
 - ROUTER-APPR-3: No answer within `approval_timeout_seconds` (default 300)
   denies the call, and the channel is told.
+
+**Rules — primary agent:**
+
+- ROUTER-PRIMARY-1: A channel may have a primary agent, one of its members. A
+  person's message that mentions no one is dispatched to it (Stop still
+  applies); a message with mentions goes only to those named. Only people's
+  messages: an agent's reply with no mention is not sent on, or two agents
+  could bounce replies forever. Without a primary, a message with no mention
+  reaches no one, as before.
+- ROUTER-PRIMARY-2: The prompt's roster says who the primary is: the primary
+  is told that unaddressed messages are for it; the others, which member
+  they go to.
 
 **Rules — stop and clear:**
 

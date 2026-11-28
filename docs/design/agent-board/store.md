@@ -11,25 +11,35 @@ state.
 **Rules — tables:**
 
 - AC-STORE-1: `machines`: name (unique), host, SSH user/key/port, `is_local`,
-  agents root, OS, status, last error, and `interfaces` (JSON list of
-  `{name, address, family, note}`, returned decoded).
+  agents root, OS, status, last error, `interfaces` (JSON list of
+  `{name, address, family, note}`, returned decoded), `runners` (JSON list
+  of the MCP runners found, `npx` / `uvx`, returned decoded) and `checked`
+  (when a probe last set the status; empty when never).
 - AC-STORE-2: `agents`: machine, name (unique per machine), URL, agent card,
   port, framework, provider, model, tools, description, `ready`, problems,
   install `prefix`, model `endpoint`, `context_epoch`.
 - AC-STORE-3: `channels` (name, topic, `halted`, auto-approve level,
-  `context_epoch`), `channel_members`, `messages` (channel, sender kind
+  `context_epoch`, `primary_agent_id` — must be a member, cleared when that
+  agent leaves; ROUTER-PRIMARY-1), `channel_members`, `messages` (channel, sender kind
   `human`/`agent`/`system`, sender, target, text, time), `settings`
   (key → JSON value).
+- AC-STORE-13: `mcp_servers` (name, unique; `spec`, the entry's settings as
+  JSON, holding `${NAME}` references and never secret values) and
+  `agent_mcp` (agent, server, per-agent `overrides` as JSON), both removed
+  with their agent or entry. `mcp_links` returns links with the entry's name
+  and spec (MCP-CAT-1, MCP-CAT-5).
 - AC-STORE-4: Columns added in later versions are added on open, so an old
   database keeps working.
 
 **Rules — behaviour:**
 
-- AC-STORE-11: With no path given the database is
-  `~/.agent-board/control.db`. When that folder does not exist and the old
-  `~/.agents-control/control.db` does (a board set up before the rename), the
-  old one is used where it is (`board_home`, `default_db_path`).
-
+- AC-STORE-11: With no path given, the database is `~/.agent-board/control.db`,
+  or `~/.agents-control/control.db` (a board set up before the rename) when
+  only that one exists (`board_home`, `default_db_path`). The choice is
+  made by where `control.db` is, never by which folder exists: the board
+  creates folders itself (wheels, staged `.env` files), which once switched a
+  board onto a new, empty database. The machine driver stages its files in
+  the same folder as the database (`board_home`).
 - AC-STORE-5: `settings()` returns the shipped defaults overlaid with stored
   values. `update_settings` ignores unknown keys. Defaults:
   `default_framework` lean, `default_provider` openai, `default_model`
@@ -45,7 +55,8 @@ state.
 - AC-STORE-7: `agent_by_qualified` matches `<agent>.<machine>`
   case-insensitively.
 - AC-STORE-8: Auto-approve levels per channel: `''` ask every time, `safe`
-  approve everything except shell tools, `all` approve everything.
+  approve everything except shell tools and destructive MCP tools
+  (ROUTER-APPR-2), `all` approve everything.
 - AC-STORE-9: `bump_channel_context` / `bump_agent_context` add 1 to a
   counter that is part of the conversation id (ROUTER-CTX-1), which is how
   "clear" starts a fresh conversation.

@@ -41,6 +41,10 @@ templates.
 - AC-UI-BOARD-1: Messages, a typing/working indicator per agent, pending
   approvals with approve/deny, the member list, Stop/Resume and the
   auto-approve level.
+- AC-UI-BOARD-8: Each member in the channel's member list has a star: ★ is
+  the primary agent (click to unset), ☆ makes one primary
+  (ROUTER-PRIMARY-1). The message box placeholder says where a message with
+  no @mention goes.
 - AC-UI-BOARD-2: `@` in the input opens a picker of agents; picking one not in
   the channel adds it.
 - AC-UI-BOARD-3: An agent file link (`http(s)://<agent>/files/<path>`) on a
@@ -82,6 +86,29 @@ templates.
   polled only while the tab is open.
 - AC-UI-AGENTS-2: Reinstall reports when the address was repaired
   (AC-SERVER-7).
+- AC-UI-AGENTS-3: An MCP column shows each agent's MCP servers (MCP-BOARD-1);
+  `—` when it has none or could not be read, with the reason on hover.
+- AC-UI-MCP-1: An MCP tab between Machines and Logs: the catalog (MCP-CAT-11),
+  an editor with presets (MCP-CAT-4), Set… for each `${NAME}` (a password
+  field, cleared after sending), and each attached agent's state from the
+  agent poll, which runs while this tab or Agents is open.
+- AC-UI-MCP-3: **Browse registry** opens a search over the MCP Registry
+  (MCP-CAT-13), with More results for the next page. Each result shows its
+  name, description and repository link, and a button per usable option;
+  choosing one opens Add server filled in, with a note naming the source,
+  the variables and that the entry is not reviewed. **Official publishers
+  only** is ticked by default (MCP-CAT-14); each result is badged with its
+  vendor (✓ GitHub) or as community; with nothing typed it lists every
+  official server.
+- AC-UI-MCP-2: An agent's Settings has an MCP tab (MCP-CAT-12). Its changes
+  apply at once and say the agent restarts; warnings from attaching
+  (MCP-CAT-8) are shown.
+- AC-UI-MACH-2: Opening the Machines tab re-tests every machine, in parallel
+  and at most once per 30 s; **Check all** forces it and **Test** does one.
+  A machine under test shows "checking…" and its Test is disabled; every row
+  says when it was last checked ("checked 2m ago", or "never checked").
+- AC-UI-MACH-1: The Machines tab shows, per machine, whether `npx` and `uvx`
+  were found by the last probe (MCP-BOARD-4).
 
 **Rules — Logs:**
 

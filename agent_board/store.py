@@ -35,10 +35,16 @@ DEFAULT_DB_PATH = HOME_DIR + "/control.db"
 
 
 def board_home() -> Path:
-    """~/.agent-board, or the legacy ~/.agents-control when only that holds a board."""
+    """
+    ~/.agent-board, or the legacy ~/.agents-control when only that holds a board.
+
+    Decided by where the database is, not by which folder exists: the board
+    itself creates folders (wheels, staged .env files), and a folder alone
+    once switched a board with four machines onto a new, empty database.
+    """
     home = Path(HOME_DIR).expanduser()
     legacy = Path(LEGACY_HOME_DIR).expanduser()
-    if not home.exists() and (legacy / "control.db").is_file():
+    if not (home / "control.db").is_file() and (legacy / "control.db").is_file():
         return legacy
     return home
 
@@ -59,7 +65,10 @@ CREATE TABLE IF NOT EXISTS machines (
     agents_root TEXT NOT NULL DEFAULT '',
     os_kind     TEXT NOT NULL DEFAULT '',
     interfaces  TEXT NOT NULL DEFAULT '[]',
+    runners     TEXT NOT NULL DEFAULT '[]',
     status      TEXT NOT NULL DEFAULT 'unknown',
+    -- when status was last set by a probe ('' never)
+    checked     TEXT NOT NULL DEFAULT '',
     last_error  TEXT NOT NULL DEFAULT '',
     created     TEXT NOT NULL
 );
@@ -92,6 +101,8 @@ CREATE TABLE IF NOT EXISTS channels (
     halted  INTEGER NOT NULL DEFAULT 0,
     -- '' ask every time | 'safe' everything but shell | 'all'
     auto_approve TEXT NOT NULL DEFAULT '',
+    -- the member a message with no @mention goes to (ROUTER-PRIMARY-1)
+    primary_agent_id INTEGER,
     created TEXT NOT NULL
 );
 
@@ -116,6 +127,26 @@ CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- The MCP catalog (docs/design/mcp.md, MCP-CAT-*): server definitions, and
+-- which agents have which. spec is the mcp_servers settings as JSON; it holds
+-- ${NAME} references, never secret values (MCP-CAT-2).
+CREATE TABLE IF NOT EXISTS mcp_servers (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    name    TEXT NOT NULL UNIQUE,
+    spec    TEXT NOT NULL DEFAULT '{}',
+    created TEXT NOT NULL,
+    updated TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_mcp (
+    agent_id  INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    server_id INTEGER NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+    -- per-agent overrides: {"tools": [...], "approval": "..."}
+    overrides TEXT NOT NULL DEFAULT '{}',
+    attached  TEXT NOT NULL,
+    PRIMARY KEY (agent_id, server_id)
 );
 """
 
@@ -165,13 +196,14 @@ QUALIFIED = "a.name || '.' || m.name AS qualified"
 
 
 def _decode_interfaces(row: Dict[str, Any]) -> Dict[str, Any]:
-    """interfaces is stored as JSON text; callers want the list."""
-    raw = row.get("interfaces")
-    if isinstance(raw, str):
-        try:
-            row["interfaces"] = json.loads(raw or "[]")
-        except json.JSONDecodeError:
-            row["interfaces"] = []
+    """interfaces and runners are stored as JSON text; callers want the lists."""
+    for column in ("interfaces", "runners"):
+        raw = row.get(column)
+        if isinstance(raw, str):
+            try:
+                row[column] = json.loads(raw or "[]")
+            except json.JSONDecodeError:
+                row[column] = []
     return row
 
 
@@ -244,13 +276,18 @@ class Store:
 
         channel_columns = {row["name"] for row in self._rows("PRAGMA table_info(channels)")}
         for column, ddl in (("auto_approve", "TEXT NOT NULL DEFAULT ''"),
+                            ("primary_agent_id", "INTEGER"),
                             ("context_epoch", "INTEGER NOT NULL DEFAULT 0")):
             if column not in channel_columns:
                 self._write(f"ALTER TABLE channels ADD COLUMN {column} {ddl}")
                 logger.info(f"store: added channels.{column}")
 
         machine_columns = {row["name"] for row in self._rows("PRAGMA table_info(machines)")}
-        for column, ddl in (("interfaces", "TEXT NOT NULL DEFAULT '[]'"),):
+        for column, ddl in (("interfaces", "TEXT NOT NULL DEFAULT '[]'"),
+                            # npx / uvx found by the last probe (MCP-BOARD-4).
+                            ("runners", "TEXT NOT NULL DEFAULT '[]'"),
+                            # When the last probe set the status (AC-STORE-1).
+                            ("checked", "TEXT NOT NULL DEFAULT ''")):
             if column not in machine_columns:
                 self._write(f"ALTER TABLE machines ADD COLUMN {column} {ddl}")
                 logger.info(f"store: added machines.{column}")
@@ -345,16 +382,17 @@ class Store:
         error: str = "",
         os_kind: str = "",
         interfaces: Optional[List[Dict[str, str]]] = None,
+        runners: Optional[List[str]] = None,
     ) -> None:
+        listed = None if interfaces is None else json.dumps(interfaces)
+        found = None if runners is None else json.dumps(runners)
         self._write(
-            "UPDATE machines SET status = ?, last_error = ?, "
+            "UPDATE machines SET status = ?, last_error = ?, checked = ?, "
             "os_kind = CASE WHEN ? = '' THEN os_kind ELSE ? END, "
-            "interfaces = CASE WHEN ? IS NULL THEN interfaces ELSE ? END "
+            "interfaces = CASE WHEN ? IS NULL THEN interfaces ELSE ? END, "
+            "runners = CASE WHEN ? IS NULL THEN runners ELSE ? END "
             "WHERE id = ?",
-            (status, error, os_kind, os_kind,
-             None if interfaces is None else json.dumps(interfaces),
-             None if interfaces is None else json.dumps(interfaces),
-             machine_id),
+            (status, error, _now(), os_kind, os_kind, listed, listed, found, found, machine_id),
         )
 
     def delete_machine(self, machine_id: int) -> None:
@@ -480,6 +518,75 @@ class Store:
 
     # -------------------------------------------------------------- channels
 
+    # ------------------------------------------------------------ MCP catalog
+
+    @staticmethod
+    def _decode_mcp(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if row is None:
+            return None
+        for column in ("spec", "overrides"):
+            if isinstance(row.get(column), str):
+                try:
+                    row[column] = json.loads(row[column] or "{}")
+                except json.JSONDecodeError:
+                    row[column] = {}
+        return row
+
+    def mcp_servers(self) -> List[Dict[str, Any]]:
+        return [self._decode_mcp(r) for r in self._rows(
+            "SELECT * FROM mcp_servers ORDER BY name")]
+
+    def mcp_server(self, server_id: int) -> Optional[Dict[str, Any]]:
+        return self._decode_mcp(self._row("SELECT * FROM mcp_servers WHERE id = ?",
+                                          (server_id,)))
+
+    def add_mcp_server(self, name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+        if self._row("SELECT id FROM mcp_servers WHERE name = ?", (name,)):
+            raise ValueError(f"an MCP server named '{name}' is already in the catalog")
+        server_id = self._write(
+            "INSERT INTO mcp_servers (name, spec, created, updated) VALUES (?, ?, ?, ?)",
+            (name, json.dumps(spec), _now(), _now()))
+        return self.mcp_server(server_id) or {}
+
+    def update_mcp_server(self, server_id: int, name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+        clash = self._row("SELECT id FROM mcp_servers WHERE name = ? AND id != ?",
+                          (name, server_id))
+        if clash:
+            raise ValueError(f"an MCP server named '{name}' is already in the catalog")
+        self._write("UPDATE mcp_servers SET name = ?, spec = ?, updated = ? WHERE id = ?",
+                    (name, json.dumps(spec), _now(), server_id))
+        return self.mcp_server(server_id) or {}
+
+    def delete_mcp_server(self, server_id: int) -> None:
+        self._write("DELETE FROM mcp_servers WHERE id = ?", (server_id,))
+
+    def attach_mcp(self, agent_id: int, server_id: int,
+                   overrides: Optional[Dict[str, Any]] = None) -> None:
+        """Attach, or replace the overrides of an existing link (MCP-CAT-5)."""
+        self._write(
+            "INSERT INTO agent_mcp (agent_id, server_id, overrides, attached) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT (agent_id, server_id) "
+            "DO UPDATE SET overrides = excluded.overrides",
+            (agent_id, server_id, json.dumps(overrides or {}), _now()))
+
+    def detach_mcp(self, agent_id: int, server_id: int) -> None:
+        self._write("DELETE FROM agent_mcp WHERE agent_id = ? AND server_id = ?",
+                    (agent_id, server_id))
+
+    def mcp_links(self, agent_id: Optional[int] = None,
+                  server_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Links with the server's name and spec, optionally for one agent or server."""
+        sql = ("SELECT l.agent_id, l.server_id, l.overrides, l.attached, s.name, s.spec "
+               "FROM agent_mcp l JOIN mcp_servers s ON s.id = l.server_id WHERE 1 = 1")
+        args: tuple = ()
+        if agent_id is not None:
+            sql += " AND l.agent_id = ?"
+            args += (agent_id,)
+        if server_id is not None:
+            sql += " AND l.server_id = ?"
+            args += (server_id,)
+        return [self._decode_mcp(r) for r in self._rows(sql + " ORDER BY s.name", args)]
+
     def add_channel(self, name: str, topic: str = "") -> Dict[str, Any]:
         channel_id = self._write(
             "INSERT INTO channels (name, topic, created) VALUES (?, ?, ?)",
@@ -548,6 +655,18 @@ class Store:
             "DELETE FROM channel_members WHERE channel_id = ? AND agent_id = ?",
             (channel_id, agent_id),
         )
+        # A primary agent that leaves is no longer the primary.
+        self._write("UPDATE channels SET primary_agent_id = NULL "
+                    "WHERE id = ? AND primary_agent_id = ?", (channel_id, agent_id))
+
+    def set_channel_primary(self, channel_id: int, agent_id: Optional[int]) -> None:
+        """Make a member the channel's primary agent, or clear it (ROUTER-PRIMARY-1)."""
+        if agent_id is not None and not self._row(
+                "SELECT 1 AS ok FROM channel_members WHERE channel_id = ? AND agent_id = ?",
+                (channel_id, agent_id)):
+            raise ValueError("only a member of the channel can be its primary agent")
+        self._write("UPDATE channels SET primary_agent_id = ? WHERE id = ?",
+                    (agent_id, channel_id))
 
     def members(self, channel_id: int) -> List[Dict[str, Any]]:
         return self._rows(
