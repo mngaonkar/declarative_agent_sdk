@@ -12,8 +12,9 @@ state.
 
 - AC-STORE-1: `machines`: name (unique), host, SSH user/key/port, `is_local`,
   agents root, OS, status, last error, `interfaces` (JSON list of
-  `{name, address, family, note}`, returned decoded) and `runners` (JSON list
-  of the MCP runners found, `npx` / `uvx`, returned decoded).
+  `{name, address, family, note}`, returned decoded), `runners` (JSON list
+  of the MCP runners found, `npx` / `uvx`, returned decoded) and `checked`
+  (when a probe last set the status; empty when never).
 - AC-STORE-2: `agents`: machine, name (unique per machine), URL, agent card,
   port, framework, provider, model, tools, description, `ready`, problems,
   install `prefix`, model `endpoint`, `context_epoch`.

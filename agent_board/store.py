@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS machines (
     interfaces  TEXT NOT NULL DEFAULT '[]',
     runners     TEXT NOT NULL DEFAULT '[]',
     status      TEXT NOT NULL DEFAULT 'unknown',
+    -- when status was last set by a probe ('' never)
+    checked     TEXT NOT NULL DEFAULT '',
     last_error  TEXT NOT NULL DEFAULT '',
     created     TEXT NOT NULL
 );
@@ -280,7 +282,9 @@ class Store:
         machine_columns = {row["name"] for row in self._rows("PRAGMA table_info(machines)")}
         for column, ddl in (("interfaces", "TEXT NOT NULL DEFAULT '[]'"),
                             # npx / uvx found by the last probe (MCP-BOARD-4).
-                            ("runners", "TEXT NOT NULL DEFAULT '[]'")):
+                            ("runners", "TEXT NOT NULL DEFAULT '[]'"),
+                            # When the last probe set the status (AC-STORE-1).
+                            ("checked", "TEXT NOT NULL DEFAULT ''")):
             if column not in machine_columns:
                 self._write(f"ALTER TABLE machines ADD COLUMN {column} {ddl}")
                 logger.info(f"store: added machines.{column}")
@@ -380,12 +384,12 @@ class Store:
         listed = None if interfaces is None else json.dumps(interfaces)
         found = None if runners is None else json.dumps(runners)
         self._write(
-            "UPDATE machines SET status = ?, last_error = ?, "
+            "UPDATE machines SET status = ?, last_error = ?, checked = ?, "
             "os_kind = CASE WHEN ? = '' THEN os_kind ELSE ? END, "
             "interfaces = CASE WHEN ? IS NULL THEN interfaces ELSE ? END, "
             "runners = CASE WHEN ? IS NULL THEN runners ELSE ? END "
             "WHERE id = ?",
-            (status, error, os_kind, os_kind, listed, listed, found, found, machine_id),
+            (status, error, _now(), os_kind, os_kind, listed, listed, found, found, machine_id),
         )
 
     def delete_machine(self, machine_id: int) -> None:

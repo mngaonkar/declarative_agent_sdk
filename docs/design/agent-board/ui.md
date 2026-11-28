@@ -99,6 +99,10 @@ templates.
 - AC-UI-MCP-2: An agent's Settings has an MCP tab (MCP-CAT-12). Its changes
   apply at once and say the agent restarts; warnings from attaching
   (MCP-CAT-8) are shown.
+- AC-UI-MACH-2: Opening the Machines tab re-tests every machine, in parallel
+  and at most once per 30 s; **Check all** forces it and **Test** does one.
+  A machine under test shows "checking…" and its Test is disabled; every row
+  says when it was last checked ("checked 2m ago", or "never checked").
 - AC-UI-MACH-1: The Machines tab shows, per machine, whether `npx` and `uvx`
   were found by the last probe (MCP-BOARD-4).
 

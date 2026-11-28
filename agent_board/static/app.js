@@ -1590,6 +1590,40 @@ function openReinstall(agent) {
 
 /* ── machines view ──────────────────────────────────────────────────── */
 
+/*
+ * Machines tab: each machine is re-tested when the tab opens (AC-UI-MACH-2),
+ * in parallel, at most once per 30 s, so a status set days ago is not shown
+ * as current. Each row says when it was last checked.
+ */
+const machineChecks = new Map();        // machine id → its test in flight
+const MACHINE_RECHECK_MS = 30000;
+let machinesCheckedAt = 0;
+
+function refreshMachines(force = false) {
+  if (!force && Date.now() - machinesCheckedAt < MACHINE_RECHECK_MS) return;
+  machinesCheckedAt = Date.now();
+  state.machines.forEach((machine) => testMachine(machine.id));
+}
+
+function testMachine(id) {
+  if (machineChecks.has(id)) return machineChecks.get(id);
+  const job = (async () => {
+    try {
+      const result = await api(`/api/machines/${id}/test`, { method: 'POST' });
+      const at = state.machines.findIndex((m) => m.id === id);
+      if (at >= 0 && result.machine) state.machines[at] = result.machine;
+    } catch (error) {
+      toast(`Testing machine ${id}: ${error.message}`, true);
+    } finally {
+      machineChecks.delete(id);
+      renderMachines();
+    }
+  })();
+  machineChecks.set(id, job);
+  renderMachines();
+  return job;
+}
+
 function renderMachines() {
   const table = $('#machines-table');
   table.innerHTML = '';
@@ -1626,19 +1660,24 @@ function renderMachines() {
     row.append(runners);
 
     const status = el('td');
-    const kind = machine.status === 'ready' ? 'ok' : machine.status === 'unknown' ? '' : 'warn';
-    status.append(el('span', `tag ${kind}`, machine.status));
+    if (machineChecks.has(machine.id)) {
+      const checking = el('span', 'tag');
+      checking.innerHTML = '<span class="spin">↻</span> checking…';
+      status.append(checking);
+    } else {
+      const kind = machine.status === 'ready' ? 'ok' : machine.status === 'unknown' ? '' : 'warn';
+      status.append(el('span', `tag ${kind}`, machine.status));
+    }
     if (machine.last_error) status.append(el('div', 'note', machine.last_error));
+    const checked = Date.parse(machine.checked || '');
+    status.append(el('div', 'note dim', Number.isNaN(checked) ? 'never checked'
+      : `checked ${ago((Date.now() - checked) / 1000)}`));
     row.append(status);
 
     const actions = el('td');
     const test = el('button', 'btn small', 'Test');
-    test.onclick = async () => {
-      test.innerHTML = '<span class="spin">↻</span>';
-      try { await api(`/api/machines/${machine.id}/test`, { method: 'POST' }); load(); }
-      catch (error) { toast(error.message, true); }
-      finally { test.textContent = 'Test'; }
-    };
+    test.disabled = machineChecks.has(machine.id);
+    test.onclick = () => testMachine(machine.id);
     const refresh = el('button', 'btn small', 'Refresh agents');
     refresh.onclick = async () => {
       try {
@@ -1977,6 +2016,7 @@ function openMcpEditor(server, prefill = null) {
 }
 
 $('#new-mcp').onclick = () => openMcpEditor(null);
+$('#check-machines').onclick = () => refreshMachines(true);
 $('#browse-mcp').onclick = () => browseRegistry();
 
 const httpLink = (url, text) => {
@@ -2186,6 +2226,7 @@ function showView(name) {
   // The MCP tab shows each attached agent's connection state from the same poll.
   if (name === 'agents' || name === 'mcp') startServerPolling(); else stopServerPolling();
   if (name === 'mcp') loadMcp();
+  if (name === 'machines') refreshMachines();
   if (name === 'logs') logsView.start(); else logsView.stop();
 }
 
