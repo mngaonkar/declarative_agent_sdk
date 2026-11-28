@@ -331,6 +331,13 @@ it `@mentions` and to nobody else. A line with no mention is posted to the board
 and costs nothing. Fanning every remark out to every member would spend a model
 call per member per message.
 
+**Primary agent.** Click the ☆ next to a member in the channel's member list to
+make it the channel's primary (★): from then on your messages with no
+`@mention` go to it, so you can talk to it without typing its name. Mentions
+still go only where they point, and agents' own unaddressed replies are not
+forwarded. Click ★ again to unset. The message box says where an unaddressed
+message will go.
+
 Each agent gets a stable `context_id` per channel, so it keeps its own thread
 while it is up. The board also prepends recent channel history to each dispatch,
 because **agents are amnesiac**: every runtime holds history in memory (lean

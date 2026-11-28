@@ -238,17 +238,41 @@ class ChannelRouter:
         self.bus.publish({"type": "message", "channel_id": channel_id, "message": message})
         return message
 
+    def _primary_member(self, channel_id: int) -> Optional[Dict[str, Any]]:
+        """The channel's primary agent, while it is still a member."""
+        channel = self.store.channel(channel_id) or {}
+        agent_id = channel.get("primary_agent_id")
+        if not agent_id:
+            return None
+        return next((m for m in self.store.members(channel_id)
+                     if int(m["id"]) == int(agent_id)), None)
+
     async def post_human(self, channel_id: int, text: str, sender: str = "you") -> Dict[str, Any]:
-        """Record a human message and dispatch it to every agent it mentions."""
+        """
+        Record a human message and dispatch it to every agent it mentions — or,
+        when it mentions no one, to the channel's primary agent if it has one
+        (ROUTER-PRIMARY-1). Only a person's message goes to the primary: an
+        agent's reply with no mention ends there, or two agents would loop.
+        """
         message = self._post(channel_id, "human", sender, text)
         addressed = mentions(text)
+        primary = None
         if not addressed:
-            return {"message": message, "dispatched": []}
+            primary = self._primary_member(channel_id)
+            if primary is None:
+                return {"message": message, "dispatched": []}
 
         if self.store.is_halted(channel_id):
             self._post(channel_id, "system", "system",
                        "Channel is halted — nothing was dispatched. Resume to continue.")
             return {"message": message, "dispatched": []}
+
+        if primary is not None:
+            self._spawn(channel_id, self.dispatch(
+                channel_id, primary, text, sender, message_id=int(message["id"]),
+            ))
+            return {"message": message, "dispatched": [primary["qualified"]],
+                    "primary": True}
 
         members = self.store.members(channel_id)
         dispatched = []
@@ -455,9 +479,17 @@ class ChannelRouter:
             if not member.get("ready"):
                 suffix += " [not ready]"
             lines.append(f"  @{qualified}{suffix}")
+        primary = self._primary_member(channel_id)
+        note = ""
+        if primary is not None:
+            # ROUTER-PRIMARY-2: who answers a message that names no one.
+            note = ("\nYou are this channel's primary agent: a person's message that "
+                    "mentions no one is addressed to you." if primary["qualified"] == agent_name
+                    else f"\n@{primary['qualified']} is this channel's primary agent: a "
+                         "person's message that mentions no one goes to it.")
         if not lines:
-            return "You are the only member of this channel."
-        return "Other members of this channel:\n" + "\n".join(lines)
+            return "You are the only member of this channel." + note
+        return "Other members of this channel:\n" + "\n".join(lines) + note
 
     async def relay(
         self,

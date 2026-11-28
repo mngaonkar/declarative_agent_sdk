@@ -41,6 +41,10 @@ templates.
 - AC-UI-BOARD-1: Messages, a typing/working indicator per agent, pending
   approvals with approve/deny, the member list, Stop/Resume and the
   auto-approve level.
+- AC-UI-BOARD-8: Each member in the channel's member list has a star: ★ is
+  the primary agent (click to unset), ☆ makes one primary
+  (ROUTER-PRIMARY-1). The message box placeholder says where a message with
+  no @mention goes.
 - AC-UI-BOARD-2: `@` in the input opens a picker of agents; picking one not in
   the channel adds it.
 - AC-UI-BOARD-3: An agent file link (`http(s)://<agent>/files/<path>`) on a

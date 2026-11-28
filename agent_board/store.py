@@ -101,6 +101,8 @@ CREATE TABLE IF NOT EXISTS channels (
     halted  INTEGER NOT NULL DEFAULT 0,
     -- '' ask every time | 'safe' everything but shell | 'all'
     auto_approve TEXT NOT NULL DEFAULT '',
+    -- the member a message with no @mention goes to (ROUTER-PRIMARY-1)
+    primary_agent_id INTEGER,
     created TEXT NOT NULL
 );
 
@@ -274,6 +276,7 @@ class Store:
 
         channel_columns = {row["name"] for row in self._rows("PRAGMA table_info(channels)")}
         for column, ddl in (("auto_approve", "TEXT NOT NULL DEFAULT ''"),
+                            ("primary_agent_id", "INTEGER"),
                             ("context_epoch", "INTEGER NOT NULL DEFAULT 0")):
             if column not in channel_columns:
                 self._write(f"ALTER TABLE channels ADD COLUMN {column} {ddl}")
@@ -652,6 +655,18 @@ class Store:
             "DELETE FROM channel_members WHERE channel_id = ? AND agent_id = ?",
             (channel_id, agent_id),
         )
+        # A primary agent that leaves is no longer the primary.
+        self._write("UPDATE channels SET primary_agent_id = NULL "
+                    "WHERE id = ? AND primary_agent_id = ?", (channel_id, agent_id))
+
+    def set_channel_primary(self, channel_id: int, agent_id: Optional[int]) -> None:
+        """Make a member the channel's primary agent, or clear it (ROUTER-PRIMARY-1)."""
+        if agent_id is not None and not self._row(
+                "SELECT 1 AS ok FROM channel_members WHERE channel_id = ? AND agent_id = ?",
+                (channel_id, agent_id)):
+            raise ValueError("only a member of the channel can be its primary agent")
+        self._write("UPDATE channels SET primary_agent_id = ? WHERE id = ?",
+                    (agent_id, channel_id))
 
     def members(self, channel_id: int) -> List[Dict[str, Any]]:
         return self._rows(

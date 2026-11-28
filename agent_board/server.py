@@ -1243,6 +1243,30 @@ def create_app(cp: "ControlPlane") -> Starlette:
         return JSONResponse({"auto_approve": level})
 
     @guard
+    async def set_primary(request: Request) -> Response:
+        """
+        Make a member the channel's primary agent, or clear it with
+        ``agent_id: null`` (ROUTER-PRIMARY-1). Said in the channel, so the
+        transcript shows where unaddressed messages went from then on.
+        """
+        channel_id = int(request.path_params["channel_id"])
+        if store.channel(channel_id) is None:
+            raise LookupError("no such channel")
+        payload = await body(request)
+        raw = payload.get("agent_id")
+        agent_id = int(raw) if raw not in (None, "", 0) else None
+        await in_thread(store.set_channel_primary, channel_id, agent_id)
+        if agent_id is None:
+            note = "No primary agent: a message needs an @mention to reach anyone."
+        else:
+            agent = store.agent(agent_id) or {}
+            note = (f"Primary agent: @{agent.get('qualified') or agent.get('name')} — "
+                    "messages without an @mention go to it.")
+        router._post(channel_id, "system", "system", note)
+        bus.publish({"type": "channels"})
+        return JSONResponse({"primary_agent_id": agent_id})
+
+    @guard
     async def resolve_approval(request: Request) -> Response:
         payload = await body(request)
         approval_id = str(request.path_params["approval_id"])
@@ -1822,6 +1846,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
         Route("/api/channels/{channel_id:int}/halt", set_halt, methods=["POST"]),
         Route("/api/channels/{channel_id:int}/auto-approve",
               set_auto_approve, methods=["POST"]),
+        Route("/api/channels/{channel_id:int}/primary", set_primary, methods=["PUT"]),
         Route("/api/approvals/{approval_id}", resolve_approval, methods=["POST"]),
         Route("/api/mcp", list_mcp),
         Route("/api/mcp/registry", search_mcp_registry),

@@ -517,3 +517,8 @@ td.agent-name.tinted { font-weight: 600; }
 
 .registry-bar label.check { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 12px; }
 .registry-head .tag { margin-left: auto; }
+
+/* The channel's primary agent (ROUTER-PRIMARY-1): ★ set, ☆ not. */
+#member-list .star { cursor: pointer; color: var(--dim); margin-left: auto; padding: 0 4px; }
+#member-list .star.on { color: var(--warn); }
+#member-list .star:hover { color: var(--accent); }

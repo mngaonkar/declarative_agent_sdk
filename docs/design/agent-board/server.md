@@ -117,6 +117,7 @@ stream and the static UI.
 | POST / DELETE | `/api/channels/{id}/members[/{agent_id}]` | join / leave |
 | GET / POST | `/api/channels/{id}/messages` | read / post (posting dispatches) |
 | POST | `/api/channels/{id}/halt`, `/auto-approve` | ROUTER-HALT-1, ROUTER-APPR-2 |
+| PUT | `/api/channels/{id}/primary` | set (`agent_id`) or clear (`null`) the primary agent, noted in the channel (ROUTER-PRIMARY-1) |
 | POST | `/api/approvals/{id}` | answer a pending tool approval |
 | GET / PUT | `/api/settings` | AC-STORE-5 |
 | GET | `/api/logs`, `/api/logs/download` | AC-SERVER-9 |

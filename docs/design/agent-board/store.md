@@ -19,7 +19,8 @@ state.
   port, framework, provider, model, tools, description, `ready`, problems,
   install `prefix`, model `endpoint`, `context_epoch`.
 - AC-STORE-3: `channels` (name, topic, `halted`, auto-approve level,
-  `context_epoch`), `channel_members`, `messages` (channel, sender kind
+  `context_epoch`, `primary_agent_id` — must be a member, cleared when that
+  agent leaves; ROUTER-PRIMARY-1), `channel_members`, `messages` (channel, sender kind
   `human`/`agent`/`system`, sender, target, text, time), `settings`
   (key → JSON value).
 - AC-STORE-13: `mcp_servers` (name, unique; `spec`, the entry's settings as
