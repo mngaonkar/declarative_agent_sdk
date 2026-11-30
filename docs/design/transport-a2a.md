@@ -33,6 +33,11 @@ Code: `transports/__init__.py`, `transports/a2a/`.
   no-store` and `nosniff`. Errors are JSON with the reason and never echo the
   requested path.
 - A2A-SERVER-5: `/context` answers 501 for a runtime that keeps no history.
+- A2A-SERVER-7: tasks/cancel is supported: the executor records the task as
+  cancelled, and the A2A server then cancels the coroutine running it. A
+  model call already under way finishes first; the turn stops at its next
+  step. Tasks live in memory (`InMemoryTaskStore`), so a restarted agent
+  answers "task not found" for earlier ones.
 - A2A-SERVER-6: There is no authentication. CORS allows any origin. Whoever
   can reach the port can send tasks and read workspace files; bind to a
   private address to limit that.

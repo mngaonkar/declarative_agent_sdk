@@ -45,6 +45,12 @@ templates.
   the primary agent (click to unset), ☆ makes one primary
   (ROUTER-PRIMARY-1). The message box placeholder says where a message with
   no @mention goes.
+- AC-UI-BOARD-9: A **Jobs** button in the channel header, reading "Jobs · N
+  running" while any are open, lists the channel's jobs (ROUTER-JOB-4): id,
+  agent, state, how long it has run or took, its first words and last
+  progress line, with Check now and Cancel for open ones. It refreshes on
+  job events while open. Settings has "Then follow jobs for (h)" and
+  "checking every (s)" beside the reply timeout.
 - AC-UI-BOARD-2: `@` in the input opens a picker of agents; picking one not in
   the channel adds it.
 - AC-UI-BOARD-3: An agent file link (`http(s)://<agent>/files/<path>`) on a

@@ -522,3 +522,14 @@ td.agent-name.tinted { font-weight: 600; }
 #member-list .star { cursor: pointer; color: var(--dim); margin-left: auto; padding: 0 4px; }
 #member-list .star.on { color: var(--warn); }
 #member-list .star:hover { color: var(--accent); }
+
+/* Jobs panel (ROUTER-JOB-4). */
+#jobs-btn.busy { border-color: var(--accent); color: var(--accent); }
+.jobs { display: flex; flex-direction: column; gap: 8px; min-width: min(620px, 90vw); }
+.job-list { display: flex; flex-direction: column; gap: 8px; max-height: 65vh; overflow: auto; }
+.job { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 4px; }
+.job-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.job-request { font-size: 13px; }
+.job-status { font-family: var(--mono); font-size: 11px; white-space: pre-wrap; }
+.job .btns { display: flex; gap: 6px; align-items: center; }

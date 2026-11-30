@@ -24,7 +24,8 @@ switch, and streams everything to browsers through `EventBus` (SSE).
 
 - ROUTER-TURN-1: Each turn is submit-and-poll (A2A-CLIENT-1): submit, then
   poll every `poll_interval_seconds` (growing to `poll_max_interval_seconds`)
-  until the task finishes or `agent_timeout_seconds` (default 1800) runs out.
+  until the task finishes or `agent_timeout_seconds` (default 1800) runs out —
+  which ends the channel's wait, not the job (ROUTER-JOB-2).
 - ROUTER-TURN-2: Status updates show as "working" on the board. Updates long
   enough to be the agent talking (plans, hand-offs) are posted as its
   messages, once each, and their mentions are relayed. The final answer is
@@ -95,7 +96,37 @@ switch, and streams everything to browsers through `EventBus` (SSE).
 
 - ROUTER-HALT-1: `halt(channel, true)` cancels the channel's in-flight turns
   at once and refuses new dispatches and relays until resumed. Both are
-  posted in the channel.
+  posted in the channel. Their jobs become `stopped` (the board stopped
+  following; the agents are not sent tasks/cancel).
+
+**Rules — jobs:**
+
+- ROUTER-JOB-1: Every turn is a job, recorded when its task is submitted:
+  agent, A2A task and context ids, the message that started it, its first
+  words, state, and the agent's last progress line. States: `working`,
+  `background`, `input` (waiting for an approval), then `completed`,
+  `failed`, `canceled`, `lost`, `stopped` or `expired`.
+- ROUTER-JOB-2: When `agent_timeout_seconds` runs out, the channel is told
+  "⏱ still working … the board keeps following job #N", and the job moves to
+  `background`: polled every `job_poll_seconds` (default 60) for up to
+  `job_follow_hours` (default 24). Its result is posted in the channel when
+  it comes, after a line "↳ @agent finished job #N (started HH:MM UTC):
+  “…”", and its mentions are relayed as usual. After `job_follow_hours` the
+  job is `expired` and the channel told it was not cancelled. The task is
+  never cancelled for running long.
+- ROUTER-JOB-3: An agent that answers "task not found" has restarted since
+  (it keeps tasks in memory): the job is `lost` and the channel told to ask
+  again. In the background, an agent that cannot be reached is retried at
+  the next poll instead.
+- ROUTER-JOB-4: A channel's jobs are listed newest first, each saying whether
+  this board process is following it.
+- ROUTER-JOB-5: Check now wakes a job's poll at once. Cancel sends A2A
+  tasks/cancel to the agent (A2A-SERVER-7); the follow loop then sees the
+  task cancelled and says so. A finished job cannot be cancelled.
+- ROUTER-JOB-6: When the board starts, every open job is followed again
+  without being resubmitted; one whose agent is gone is `lost`, and one that
+  was waiting for an approval is followed again (its approval card did not
+  survive the restart).
 - ROUTER-CTX-1: An agent's conversation id for a channel is
   `ac-<channel>-<agent>`, with `-<channel epoch>.<agent epoch>` added once
   either counter is above 0. A new id means a fresh conversation.

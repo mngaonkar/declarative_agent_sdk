@@ -48,7 +48,12 @@ state.
   `agent_timeout_seconds` 1800, `poll_interval_seconds` 2,
   `poll_max_interval_seconds` 10, `poll_request_timeout_seconds` 60,
   `approval_timeout_seconds` 300, `transcript_context_messages` 8,
-  `max_relay_hops` 0 (no limit).
+  `max_relay_hops` 0 (no limit), `job_follow_hours` 24, `job_poll_seconds` 60.
+- AC-STORE-14: `jobs` (ROUTER-JOB-1): channel, agent (id, and its name kept if
+  the agent goes), task and context ids, the starting message, its first 300
+  characters, sender, relay depth, state, last status, started / updated /
+  finished. `update_job` stamps `finished` when the state is not open
+  (`working`, `background`, `input`).
 - AC-STORE-6: `upsert_agent` records an install result or an `--list` entry,
   matched by machine and name. `prune_agents` drops records of agents no
   longer on the machine.

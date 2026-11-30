@@ -558,6 +558,26 @@ does not carry exception text to clients:
   — the reason is in /Users/.../researcher/logs/researcher.err.log on macbook-pro
 ```
 
+## Long jobs
+
+Every message to an agent is a **job**. The channel waits up to **Agent reply
+timeout** (Settings, default 30 min); after that it says "⏱ @agent is still
+working … the board keeps following job #N" — the agent is **not** stopped. The
+board keeps checking in the background (every minute, for up to a day, both in
+Settings) and posts the result in the channel when it arrives, after a line
+"↳ @agent finished job #N".
+
+The channel's **Jobs** button ("Jobs · 2 running") lists its jobs: state, how
+long, what was asked, the agent's last progress line. **Check now** asks the
+agent immediately; **Cancel** asks it to stop (it stops at its next step — a
+model call already under way finishes first).
+
+- A job whose agent restarted is **lost** (agents keep tasks in memory); ask
+  again.
+- **Stop** in the channel stops following its jobs (they show as *stopped*);
+  it does not cancel them on the agent.
+- If the board restarts, it picks up the open jobs and keeps following them.
+
 ## Tool approvals
 
 Agents default to `tools_approval_required: true`. A dispatch that reaches for

@@ -1,7 +1,9 @@
 import httpx
 from a2a.client import A2ACardResolver, ClientConfig, create_client
 from a2a.helpers import new_text_message, new_message
-from a2a.types.a2a_pb2 import GetTaskRequest, Role, SendMessageConfiguration, SendMessageRequest
+from a2a.types.a2a_pb2 import (
+    CancelTaskRequest, GetTaskRequest, Role, SendMessageConfiguration, SendMessageRequest,
+)
 from a2a.types.a2a_pb2 import StreamResponse, Task
 from typing import Any, AsyncIterator, Optional
 from a2a.types import Part, Message
@@ -175,6 +177,12 @@ class AIAgentClient():
             role=Role.ROLE_USER,
         )
         return await self._send_and_take_task(message)
+
+    async def cancel_task(self, task_id: str) -> Task:
+        """Ask the agent to stop a task (tasks/cancel); returns it, cancelled."""
+        async with httpx.AsyncClient(timeout=self.poll_timeout) as http:
+            client = await self._session(http)
+            return await client.cancel_task(CancelTaskRequest(id=task_id))
 
     async def get_task(self, task_id: str, history_length: int = 0) -> Task:
         """Read a task's current state. Short request, by design."""

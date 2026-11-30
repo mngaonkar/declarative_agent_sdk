@@ -26,7 +26,7 @@ const el = (tag, cls, text) => {
  * process started. Edit the tree without restarting and the new board asks the
  * old server for routes it does not have — which it answers with a bare 404.
  */
-const EXPECTS_API = 33;
+const EXPECTS_API = 34;
 
 /** An agent's address on the board. The bare name is unique only per machine. */
 const fqn = (agent) => agent.qualified || `${agent.name}.${agent.machine_name}`;
@@ -165,6 +165,12 @@ function handleEvent(event) {
   switch (event.type) {
     case 'mcp':
       if (!$('#view-mcp').classList.contains('hidden')) loadMcp();
+      break;
+    case 'jobs':
+      if (event.channel_id === state.channelId) {
+        refreshJobsCount();
+        if (jobsPanel.open) jobsPanel.render();
+      }
       break;
     case 'cleared':
       // Emptied here rather than refetched: the board's "Conversation cleared"
@@ -327,6 +333,8 @@ function renderBoardHeader() {
   $('#channel-topic').textContent = channel?.topic || '';
   $('#composer').hidden = !channel;
   $('#halt-btn').hidden = !channel;
+  $('#jobs-btn').hidden = !channel;
+  refreshJobsCount();
   $('#delete-channel').hidden = !channel;
   $('#clear-channel').hidden = !channel;
   $('#input').placeholder = channel
@@ -2537,6 +2545,112 @@ $('#clear-channel').onclick = async () => {
   } catch (error) { toast(error.message, true); }
 };
 
+/* ── jobs ───────────────────────────────────────────────────────────── */
+
+/*
+ * Every dispatch is a job (ROUTER-JOB-*). Past the reply timeout the channel
+ * stops waiting but the board keeps following, so a long job can be checked
+ * on, cancelled, and its result still arrives in the channel.
+ */
+const OPEN_JOB = new Set(['working', 'background', 'input']);
+const JOB_LABEL = {
+  working: ['ok', 'working'], background: ['ok', 'working (background)'],
+  input: ['warn', 'waiting for approval'], completed: ['', 'done'],
+  failed: ['bad', 'failed'], canceled: ['', 'cancelled'], lost: ['bad', 'lost'],
+  stopped: ['', 'stopped following'], expired: ['warn', 'stopped following (too long)'],
+};
+
+async function refreshJobsCount() {
+  const button = $('#jobs-btn');
+  if (!state.channelId) return;
+  try {
+    const { jobs } = await api(`/api/channels/${state.channelId}/jobs`);
+    const open = jobs.filter((j) => OPEN_JOB.has(j.state)).length;
+    button.textContent = open ? `Jobs · ${open} running` : 'Jobs';
+    button.classList.toggle('busy', open > 0);
+  } catch { /* the header is not the place to complain */ }
+}
+
+const jobsPanel = {
+  open: false,
+  body: null,
+  async show() {
+    this.body = el('div', 'jobs');
+    this.open = true;
+    openModal(`Jobs in #${state.channels.find((c) => c.id === state.channelId)?.name || ''}`,
+              this.body);
+    // The modal has one close path; notice it so events stop re-rendering.
+    const back = $('#modal-back');
+    const watch = new MutationObserver(() => {
+      if (back.classList.contains('hidden')) { this.open = false; watch.disconnect(); }
+    });
+    watch.observe(back, { attributes: true, attributeFilter: ['class'] });
+    await this.render();
+  },
+  async render() {
+    if (!this.open || !this.body) return;
+    let jobs;
+    try { ({ jobs } = await api(`/api/channels/${state.channelId}/jobs`)); }
+    catch (error) { this.body.replaceChildren(el('p', 'warn-box', error.message)); return; }
+    const rows = el('div', 'job-list');
+    if (!jobs.length) rows.append(el('p', 'note', 'No jobs yet in this channel.'));
+    jobs.forEach((job) => rows.append(jobRow(job)));
+    this.body.replaceChildren(el('p', 'note',
+      'Each message to an agent is a job. Past the reply timeout the channel stops ' +
+      'waiting, but the board keeps following and posts the result here when it comes.'),
+      rows);
+  },
+};
+
+function jobRow(job) {
+  const row = el('div', 'job');
+  const head = el('div', 'job-head');
+  const [kind, label] = JOB_LABEL[job.state] || ['', job.state];
+  head.append(el('span', 'mono', `#${job.id}`));
+  const agent = state.agents.find((a) => a.id === job.agent_id);
+  head.append(agent ? tint(el('span', 'agent-name', `@${fqn(agent)}`), agent)
+                    : el('span', 'agent-name', `@${job.agent}`));
+  head.append(el('span', `tag ${kind}`, label));
+  const started = Date.parse(job.started);
+  const ended = Date.parse(job.finished || '') || Date.now();
+  if (!Number.isNaN(started)) {
+    head.append(el('span', 'note', `${OPEN_JOB.has(job.state) ? 'running' : 'took'} ` +
+      ago((ended - started) / 1000).replace(' ago', '')));
+  }
+  row.append(head);
+  if (job.request) row.append(el('div', 'job-request', `“${job.request}”`));
+  if (job.status) row.append(el('div', 'note job-status', job.status));
+  if (OPEN_JOB.has(job.state)) {
+    const actions = el('div', 'btns');
+    const check = el('button', 'btn small', 'Check now');
+    check.title = 'Ask the agent for this job\'s state now instead of at the next poll';
+    check.onclick = async () => {
+      check.disabled = true;
+      try { await api(`/api/jobs/${job.id}/check`, { method: 'POST' }); }
+      catch (error) { toast(error.message, true); }
+      setTimeout(() => jobsPanel.render(), 1500);
+    };
+    const cancel = el('button', 'btn small danger', 'Cancel');
+    cancel.title = 'Ask the agent to stop this job (it stops at its next step)';
+    cancel.onclick = async () => {
+      if (!confirm(`Cancel job #${job.id} on @${job.agent}?`)) return;
+      cancel.disabled = true;
+      try {
+        await api(`/api/jobs/${job.id}/cancel`, { method: 'POST' });
+        toast(`Job #${job.id} cancelled`);
+      } catch (error) { toast(error.message, true); cancel.disabled = false; }
+      jobsPanel.render();
+    };
+    actions.append(check, cancel);
+    if (!job.followed) actions.append(el('span', 'note warn-text',
+      ' not being followed by this board process'));
+    row.append(actions);
+  }
+  return row;
+}
+
+$('#jobs-btn').onclick = () => jobsPanel.show();
+
 $('#halt-btn').onclick = async () => {
   try {
     await api(`/api/channels/${state.channelId}/halt`, {
@@ -2826,7 +2940,8 @@ $('#settings-form').onsubmit = async (event) => {
   const payload = values($('#settings-form'));
   ['agent_timeout_seconds', 'approval_timeout_seconds', 'transcript_context_messages',
    'max_relay_hops', 'poll_interval_seconds', 'poll_max_interval_seconds',
-   'poll_request_timeout_seconds'].forEach((key) => (payload[key] = Number(payload[key])));
+   'poll_request_timeout_seconds', 'job_follow_hours', 'job_poll_seconds']
+    .forEach((key) => (payload[key] = Number(payload[key])));
   try {
     const result = await api('/api/settings', {
       method: 'PUT', body: JSON.stringify(payload),
