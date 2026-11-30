@@ -2574,6 +2574,7 @@ async function refreshJobsCount() {
 const jobsPanel = {
   open: false,
   body: null,
+  showFinished: false,     // finished jobs are history; the panel is for what is running
   async show() {
     this.body = el('div', 'jobs');
     this.open = true;
@@ -2592,13 +2593,25 @@ const jobsPanel = {
     let jobs;
     try { ({ jobs } = await api(`/api/channels/${state.channelId}/jobs`)); }
     catch (error) { this.body.replaceChildren(el('p', 'warn-box', error.message)); return; }
+    const running = jobs.filter((j) => OPEN_JOB.has(j.state));
+    const shown = this.showFinished ? jobs : running;
     const rows = el('div', 'job-list');
-    if (!jobs.length) rows.append(el('p', 'note', 'No jobs yet in this channel.'));
-    jobs.forEach((job) => rows.append(jobRow(job)));
+    if (!shown.length) {
+      rows.append(el('p', 'note', jobs.length ? 'No jobs running in this channel.'
+                                              : 'No jobs yet in this channel.'));
+    }
+    shown.forEach((job) => rows.append(jobRow(job)));
+    const toggle = el('label', 'note job-toggle');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = this.showFinished;
+    box.onchange = () => { this.showFinished = box.checked; this.render(); };
+    const finished = jobs.length - running.length;
+    toggle.append(box, ` Show finished jobs${finished ? ` (${finished})` : ''}`);
     this.body.replaceChildren(el('p', 'note',
       'Each message to an agent is a job. Past the reply timeout the channel stops ' +
       'waiting, but the board keeps following and posts the result here when it comes.'),
-      rows);
+      toggle, rows);
   },
 };
 

@@ -46,7 +46,8 @@ templates.
   (ROUTER-PRIMARY-1). The message box placeholder says where a message with
   no @mention goes.
 - AC-UI-BOARD-9: A **Jobs** button in the channel header, reading "Jobs · N
-  running" while any are open, lists the channel's jobs (ROUTER-JOB-4): id,
+  running" while any are open, lists the channel's running jobs
+  (ROUTER-JOB-4) — "Show finished jobs (N)" adds the rest — with id,
   agent, state, how long it has run or took, its first words and last
   progress line, with Check now and Cancel for open ones. It refreshes on
   job events while open. Settings has "Then follow jobs for (h)" and
