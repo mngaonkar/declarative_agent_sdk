@@ -129,6 +129,30 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- One row per dispatch: the A2A task the board is following, so a long job
+-- can be checked, cancelled and finished after the channel stopped waiting,
+-- and picked up again after the board restarts (ROUTER-JOB-*).
+CREATE TABLE IF NOT EXISTS jobs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id  INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    agent_id    INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    agent       TEXT NOT NULL,                -- qualified name, kept if the agent goes
+    task_id     TEXT NOT NULL DEFAULT '',
+    context_id  TEXT NOT NULL DEFAULT '',
+    message_id  INTEGER,                      -- the message that started it
+    request     TEXT NOT NULL DEFAULT '',     -- its first words, for the list
+    sender      TEXT NOT NULL DEFAULT '',
+    depth       INTEGER NOT NULL DEFAULT 0,
+    -- working | background | input | completed | failed | canceled | lost |
+    -- stopped (the board stopped following) | expired (followed too long)
+    state       TEXT NOT NULL DEFAULT 'working',
+    status      TEXT NOT NULL DEFAULT '',     -- the agent's last progress line
+    started     TEXT NOT NULL,
+    updated     TEXT NOT NULL,
+    finished    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_channel ON jobs(channel_id, id);
+
 -- The MCP catalog (docs/design/mcp.md, MCP-CAT-*): server definitions, and
 -- which agents have which. spec is the mcp_servers settings as JSON; it holds
 -- ${NAME} references, never secret values (MCP-CAT-2).
@@ -174,6 +198,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # a budget on the agent's work, not a limit on silence — and waiting for a
     # human approval does not spend it.
     "agent_timeout_seconds": 1800,
+    # After agent_timeout_seconds the channel is told the agent is still
+    # working, and the board keeps following the job in the background, this
+    # often, for this long (ROUTER-JOB-2). The agent is never cancelled for it.
+    "job_follow_hours": 24,
+    "job_poll_seconds": 60,
     # Poll cadence: starts here and backs off to the maximum.
     "poll_interval_seconds": 2,
     "poll_max_interval_seconds": 10,
@@ -722,6 +751,54 @@ class Store:
             (channel_id, sender_kind, sender, target, text, _now()),
         )
         return self._row("SELECT * FROM messages WHERE id = ?", (message_id,)) or {}
+
+    # ------------------------------------------------------------------ jobs
+
+    OPEN_JOB_STATES = ("working", "background", "input")
+
+    def add_job(self, channel_id: int, agent: Dict[str, Any], task_id: str, context_id: str,
+                message_id: Optional[int], request: str, sender: str, depth: int) -> Dict[str, Any]:
+        job_id = self._write(
+            "INSERT INTO jobs (channel_id, agent_id, agent, task_id, context_id, message_id, "
+            "request, sender, depth, state, started, updated) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?)",
+            (channel_id, agent.get("id"), str(agent.get("qualified") or agent.get("name")),
+             task_id, context_id, message_id, (request or "")[:300], sender, depth,
+             _now(), _now()))
+        return self.job(job_id) or {}
+
+    def job(self, job_id: int) -> Optional[Dict[str, Any]]:
+        return self._row("SELECT * FROM jobs WHERE id = ?", (job_id,))
+
+    def update_job(self, job_id: int, state: Optional[str] = None,
+                   status: Optional[str] = None, task_id: Optional[str] = None) -> None:
+        """Record progress; a state outside OPEN_JOB_STATES also stamps finished."""
+        sets, args = ["updated = ?"], [_now()]
+        if state is not None:
+            sets.append("state = ?")
+            args.append(state)
+            if state not in self.OPEN_JOB_STATES:
+                sets.append("finished = ?")
+                args.append(_now())
+        if status is not None:
+            sets.append("status = ?")
+            args.append(status[:400])
+        if task_id is not None:
+            sets.append("task_id = ?")
+            args.append(task_id)
+        self._write(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", (*args, job_id))
+
+    def jobs(self, channel_id: Optional[int] = None, open_only: bool = False,
+             limit: int = 50) -> List[Dict[str, Any]]:
+        """Newest first; open ones only when asked (ROUTER-JOB-4)."""
+        sql, args = "SELECT * FROM jobs WHERE 1 = 1", []
+        if channel_id is not None:
+            sql += " AND channel_id = ?"
+            args.append(channel_id)
+        if open_only:
+            sql += f" AND state IN ({', '.join('?' * len(self.OPEN_JOB_STATES))})"
+            args.extend(self.OPEN_JOB_STATES)
+        return self._rows(sql + " ORDER BY id DESC LIMIT ?", (*args, limit))
 
     def messages(self, channel_id: int, limit: int = 200, after_id: int = 0) -> List[Dict[str, Any]]:
         rows = self._rows(

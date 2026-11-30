@@ -11,6 +11,7 @@ bind demands a token (``AGENT_BOARD_TOKEN``) or refuses to start.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -1243,6 +1244,26 @@ def create_app(cp: "ControlPlane") -> Starlette:
         return JSONResponse({"auto_approve": level})
 
     @guard
+    async def list_jobs(request: Request) -> Response:
+        """A channel's jobs, newest first: what each agent is or was doing (ROUTER-JOB-4)."""
+        channel_id = int(request.path_params["channel_id"])
+        if store.channel(channel_id) is None:
+            raise LookupError("no such channel")
+        jobs = await in_thread(store.jobs, channel_id, False, 50)
+        followed = set(router._job_wakeups)
+        return JSONResponse({"jobs": [{**j, "followed": j["id"] in followed} for j in jobs]})
+
+    @guard
+    async def check_job(request: Request) -> Response:
+        """Poll the job's task now instead of at its next turn (ROUTER-JOB-5)."""
+        return JSONResponse({"job": router.check_job(int(request.path_params["job_id"]))})
+
+    @guard
+    async def cancel_job(request: Request) -> Response:
+        """Ask the agent to stop the job's task (tasks/cancel, ROUTER-JOB-5)."""
+        return JSONResponse({"job": await router.cancel_job(int(request.path_params["job_id"]))})
+
+    @guard
     async def set_primary(request: Request) -> Response:
         """
         Make a member the channel's primary agent, or clear it with
@@ -1847,6 +1868,9 @@ def create_app(cp: "ControlPlane") -> Starlette:
         Route("/api/channels/{channel_id:int}/auto-approve",
               set_auto_approve, methods=["POST"]),
         Route("/api/channels/{channel_id:int}/primary", set_primary, methods=["PUT"]),
+        Route("/api/channels/{channel_id:int}/jobs", list_jobs),
+        Route("/api/jobs/{job_id:int}/check", check_job, methods=["POST"]),
+        Route("/api/jobs/{job_id:int}/cancel", cancel_job, methods=["POST"]),
         Route("/api/approvals/{approval_id}", resolve_approval, methods=["POST"]),
         Route("/api/mcp", list_mcp),
         Route("/api/mcp/registry", search_mcp_registry),
@@ -1867,4 +1891,13 @@ def create_app(cp: "ControlPlane") -> Starlette:
         Route("/api/events", events),
         Mount("/static", app=FreshStaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
-    return Starlette(routes=routes)
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        # ROUTER-JOB-6: jobs a previous board process was following.
+        try:
+            router.resume_jobs()
+        except Exception:  # noqa: BLE001 — the board must start anyway
+            logger.exception("jobs: could not resume")
+        yield
+
+    return Starlette(routes=routes, lifespan=lifespan)

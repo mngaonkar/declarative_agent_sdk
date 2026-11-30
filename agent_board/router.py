@@ -42,6 +42,23 @@ from declarative_agent_sdk.tools.tool_registry import ToolRegistry
 from declarative_agent_sdk.transports.a2a.client import AIAgentClient
 from declarative_agent_sdk.agent_board.store import Store
 
+
+async def _nap(wake: asyncio.Event, delay: float) -> None:
+    """Sleep ``delay`` seconds, or less if ``wake`` is set meanwhile."""
+    sleeper = asyncio.ensure_future(asyncio.sleep(delay))
+    waker = asyncio.ensure_future(wake.wait())
+    try:
+        await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for pending in (sleeper, waker):
+            if not pending.done():
+                pending.cancel()
+
+
+def _task_not_found(exc: BaseException) -> bool:
+    """The agent answered that it has no such task (it restarted since)."""
+    return type(exc).__name__ == "TaskNotFoundError" or "task not found" in str(exc).lower()
+
 logger = get_logger(__name__)
 
 # An agent is addressed by its fully qualified name, "<agent>.<machine>", or by
@@ -198,6 +215,8 @@ class ChannelRouter:
         # first one ending must not show the agent idle.
         self._turns: Dict[Tuple[str, int], int] = {}
         self._failure_hint = ""
+        # job id → the event that wakes its follow loop (Check now / Cancel).
+        self._job_wakeups: Dict[int, asyncio.Event] = {}
         # agent id → its MCP servers, as last read from its /mcp route by the
         # board's agent poll (MCP-BOARD-2/3). An agent not read yet has none.
         self.mcp: Dict[int, List[Dict[str, Any]]] = {}
@@ -578,12 +597,17 @@ class ChannelRouter:
     async def dispatch(
         self, channel_id: int, agent: Dict[str, Any], text: str, sender: str,
         depth: int = 0, message_id: Optional[int] = None,
+        resume_job: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
         Run one turn against one agent, by submitting and polling.
 
         The budget bounds the *agent's* work; waiting for a human approval does
-        not spend it, and nothing is held open while either happens.
+        not spend it, and nothing is held open while either happens. Each turn
+        is a job (ROUTER-JOB-1): past the budget the board keeps following it in
+        the background and posts the result when it comes (ROUTER-JOB-2).
+        ``resume_job`` picks up a job a previous board process was following,
+        without submitting anything again (ROUTER-JOB-6).
         """
         name = str(agent.get("qualified") or agent["name"])
         url = str(agent.get("url") or "")
@@ -609,8 +633,11 @@ class ChannelRouter:
             agent_url=url,
             poll_timeout=int(number("poll_request_timeout_seconds", 60)),
         )
-        prompt = self._prompt_for(channel_id, name, text, sender, message_id)
+        prompt = "" if resume_job else self._prompt_for(
+            channel_id, name, text, sender, message_id)
         hint = self._where_to_look(agent)
+        follow_for = number("job_follow_hours", 24) * 3600
+        background_poll = max(1.0, number("job_poll_seconds", 60))
 
         # Every approval this dispatch raised, so none is left pending if the
         # turn ends by another route. A stale entry would leave an Approve
@@ -626,10 +653,26 @@ class ChannelRouter:
         key = (name, channel_id)
         self._turns[key] = self._turns.get(key, 0) + 1
         self.bus.publish({"type": "typing", "channel_id": channel_id, "agent": name, "on": True})
+        job: Optional[Dict[str, Any]] = resume_job
+        background = bool(resume_job and resume_job.get("state") == "background")
+        loop = asyncio.get_running_loop()
         try:
-            task = await client.submit(prompt, context_id)
-            deadline = asyncio.get_running_loop().time() + budget
-            delay = interval
+            if resume_job:
+                task = await client.get_task(str(resume_job["task_id"]))
+            else:
+                task = await client.submit(prompt, context_id)
+                job = self.store.add_job(
+                    channel_id, agent, task.id, task.context_id or context_id,
+                    message_id, text, sender, depth)
+                self._publish_jobs(channel_id)
+            job_id = int(job["id"])
+            wake = self._job_wakeups.setdefault(job_id, asyncio.Event())
+            deadline = loop.time() + (follow_for if background else budget)
+            delay = background_poll if background else interval
+
+            def finish(state: str, status: Optional[str] = None) -> None:
+                self.store.update_job(job_id, state=state, status=status)
+                self._publish_jobs(channel_id)
 
             while True:
                 state = task.status.state
@@ -637,29 +680,38 @@ class ChannelRouter:
 
                 if state == TaskState.TASK_STATE_COMPLETED:
                     answer = _part_text(parts) or _artifact_text(task)
+                    if background:
+                        self._post(channel_id, "system", "system", self._late_note(job, name))
                     said = await self._post_agent_text(
                         channel_id, name, answer, depth, posted, relayed=contacted)
                     if not said and not posted:
                         self._post(channel_id, "system", "system",
                                    f"@{name} finished without saying anything.")
+                    finish("completed", (answer or "")[:200])
                     return
 
                 if state in (TaskState.TASK_STATE_FAILED, TaskState.TASK_STATE_REJECTED):
+                    reason = _part_text(parts) or "unknown error"
                     self._post(channel_id, "system", "system",
-                               f"@{name} failed: {_part_text(parts) or 'unknown error'}{hint}")
+                               f"@{name} failed{f' job #{job_id}' if background else ''}: "
+                               f"{reason}{hint}")
                     # Work in progress reaches the board as status, which is
                     # ephemeral. A turn that dies after the agent has written
                     # something substantial would otherwise leave no trace of
                     # it at all — and a mention inside it never relays.
+                    finish("failed", reason)
                     return
 
                 if state == TaskState.TASK_STATE_CANCELED:
-                    self._post(channel_id, "system", "system", f"@{name} cancelled the task.")
+                    self._post(channel_id, "system", "system",
+                               f"@{name}'s job #{job_id} was cancelled.")
+                    finish("canceled")
                     return
 
                 if state == TaskState.TASK_STATE_AUTH_REQUIRED:
                     self._post(channel_id, "system", "system",
                                f"@{name} needs authentication the board cannot provide.")
+                    finish("failed", "needs authentication")
                     return
 
                 if state == TaskState.TASK_STATE_INPUT_REQUIRED:
@@ -667,21 +719,29 @@ class ChannelRouter:
                         channel_id, name, parts, task.id, task.context_id or context_id
                     )
                     if pending is None:
+                        finish("failed", "asked for input the board could not read")
                         return
                     raised.append(pending)
+                    self.store.update_job(job_id, state="input",
+                                          status=f"waiting for approval: {pending.tool}")
+                    self._publish_jobs(channel_id)
                     approved = await self._await_decision(channel_id, name, pending)
                     task = await client.submit_tool_confirmation(
                         pending.task_id, pending.context_id, pending.function_id, approved,
                     )
+                    self.store.update_job(job_id, state="background" if background else "working")
+                    self._publish_jobs(channel_id)
                     # The human's thinking time is not the agent's budget.
-                    deadline = asyncio.get_running_loop().time() + budget
-                    delay = interval
+                    if not background:
+                        deadline = loop.time() + budget
+                        delay = interval
                     continue
 
                 # submitted / working / unspecified: keep looking
                 status = _part_text(parts)
                 if status and status != last_status:
                     last_status = status
+                    self.store.update_job(job_id, status=status)
                     if self._is_agent_talking(status, members):
                         await self._post_agent_text(
                             channel_id, name, status, depth, posted, relayed=contacted)
@@ -691,28 +751,69 @@ class ChannelRouter:
                             "agent": name, "text": status[:400],
                         })
 
-                if asyncio.get_running_loop().time() > deadline:
+                if loop.time() > deadline:
+                    if background:
+                        self._post(
+                            channel_id, "system", "system",
+                            f"The board stopped following @{name}'s job #{job_id} after "
+                            f"{follow_for / 3600:g} h. It was not cancelled; ask @{name} "
+                            "about it, or cancel it from Jobs.")
+                        finish("expired")
+                        return
+                    # ROUTER-JOB-2: stop waiting, keep following.
+                    background = True
+                    self.store.update_job(job_id, state="background")
+                    self._publish_jobs(channel_id)
                     self._post(
                         channel_id, "system", "system",
-                        f"@{name} is still working after {budget:g}s, so the board "
-                        f"stopped following task {task.id[:8]}. It has not been "
-                        f"cancelled and may still finish — raise 'Agent reply "
-                        f"timeout' in Settings, or message it again."
-                    )
-                    return
+                        f"⏱ @{name} is still working after {budget:g}s. The board keeps "
+                        f"following job #{job_id} in the background (every "
+                        f"{background_poll:g}s, for up to {follow_for / 3600:g} h) and will "
+                        "post the result here — check on it or cancel it in Jobs.")
+                    deadline = loop.time() + follow_for
+                    delay = background_poll
 
-                await asyncio.sleep(delay)
-                delay = min(delay * 1.4, max_interval)
-                task = await client.get_task(task.id)
+                # Sleep, unless Check now or Cancel wakes it (ROUTER-JOB-5).
+                await _nap(wake, delay)
+                wake.clear()
+                if not background:
+                    delay = min(delay * 1.4, max_interval)
+                try:
+                    task = await client.get_task(task.id)
+                except Exception as exc:  # noqa: BLE001
+                    if _task_not_found(exc):
+                        # ROUTER-JOB-3: the agent keeps tasks in memory only.
+                        self._post(
+                            channel_id, "system", "system",
+                            f"@{name}'s job #{job_id} is gone — the agent no longer has "
+                            "the task, most likely because it restarted. Its work was "
+                            f"lost; ask @{name} again.")
+                        finish("lost")
+                        return
+                    if not background:
+                        raise
+                    # A restarting agent is unreachable for a while; keep trying.
+                    self.store.update_job(
+                        job_id, status=f"could not reach the agent: {type(exc).__name__}")
 
         except asyncio.CancelledError:
+            if job is not None:
+                self.store.update_job(int(job["id"]), state="stopped",
+                                      status="the board stopped following (Stop)")
+                self._publish_jobs(channel_id)
             self._post(channel_id, "system", "system", f"Dispatch to @{name} cancelled.")
             raise
         except Exception as exc:                       # noqa: BLE001 - surfaced in UI
             logger.exception(f"dispatch to '{name}' failed")
+            if job is not None:
+                self.store.update_job(int(job["id"]), state="failed",
+                                      status=f"{type(exc).__name__}: {exc}")
+                self._publish_jobs(channel_id)
             self._post(channel_id, "system", "system",
                        self._explain_dispatch_failure(name, exc, budget) + hint)
         finally:
+            if job is not None:
+                self._job_wakeups.pop(int(job["id"]), None)
             for approval in raised:
                 if self.pending.pop(approval.id, None) is not None:
                     self.bus.publish({
@@ -727,6 +828,87 @@ class ChannelRouter:
                 self.bus.publish(
                     {"type": "typing", "channel_id": channel_id, "agent": name, "on": False}
                 )
+
+    # ------------------------------------------------------------------ jobs
+
+    def _publish_jobs(self, channel_id: int) -> None:
+        self.bus.publish({"type": "jobs", "channel_id": channel_id})
+
+    @staticmethod
+    def _late_note(job: Dict[str, Any], name: str) -> str:
+        """What precedes a result that arrived after the channel stopped waiting."""
+        started = str(job.get("started") or "")[11:16]
+        request = " ".join(str(job.get("request") or "").split())
+        if len(request) > 80:
+            request = request[:77] + "…"
+        return (f"↳ @{name} finished job #{job['id']}"
+                + (f" (started {started} UTC)" if started else "")
+                + (f": “{request}”" if request else ""))
+
+    def check_job(self, job_id: int) -> Dict[str, Any]:
+        """Wake the job's poll now (ROUTER-JOB-5); its state follows at once."""
+        job = self.store.job(job_id)
+        if job is None:
+            raise LookupError("no such job")
+        wake = self._job_wakeups.get(job_id)
+        if wake is not None:
+            wake.set()
+        return {**job, "followed": wake is not None}
+
+    async def cancel_job(self, job_id: int) -> Dict[str, Any]:
+        """Ask the agent to stop the job's task (tasks/cancel, ROUTER-JOB-5)."""
+        job = self.store.job(job_id)
+        if job is None:
+            raise LookupError("no such job")
+        if job["state"] not in Store.OPEN_JOB_STATES:
+            raise ValueError(f"job #{job_id} is already {job['state']}")
+        agent = self.store.agent(int(job["agent_id"])) if job.get("agent_id") else None
+        if not agent or not agent.get("url"):
+            raise ValueError("the job's agent is no longer on the board")
+        client = AIAgentClient(agent_url=str(agent["url"]), poll_timeout=30)
+        try:
+            await client.cancel_task(str(job["task_id"]))
+        except Exception as exc:  # noqa: BLE001
+            if _task_not_found(exc):
+                self.store.update_job(job_id, state="lost",
+                                      status="the agent no longer has the task")
+            else:
+                raise ValueError(f"the agent did not cancel it: {type(exc).__name__}: {exc}") \
+                    from exc
+        wake = self._job_wakeups.get(job_id)
+        if wake is not None:
+            wake.set()              # the follow loop sees CANCELED and says so
+        else:
+            if (self.store.job(job_id) or {}).get("state") in Store.OPEN_JOB_STATES:
+                self.store.update_job(job_id, state="canceled")
+        self._publish_jobs(int(job["channel_id"]))
+        return self.store.job(job_id) or {}
+
+    def resume_jobs(self) -> int:
+        """
+        Follow again the jobs a previous board process was following
+        (ROUTER-JOB-6). Nothing is resubmitted; an agent that has since lost
+        the task is reported as such by the follow loop.
+        """
+        resumed = 0
+        for job in self.store.jobs(open_only=True, limit=500):
+            agent = self.store.agent(int(job["agent_id"])) if job.get("agent_id") else None
+            if not agent or not job.get("task_id"):
+                self.store.update_job(int(job["id"]), state="lost",
+                                      status="its agent is no longer on the board")
+                continue
+            if job["state"] == "input":
+                # The approval card died with the old process; follow it again.
+                self.store.update_job(int(job["id"]), state="background")
+                job = self.store.job(int(job["id"])) or job
+            self._spawn(int(job["channel_id"]), self.dispatch(
+                int(job["channel_id"]), agent, str(job["request"]), str(job["sender"]),
+                depth=int(job["depth"] or 0), message_id=job.get("message_id"),
+                resume_job=job))
+            resumed += 1
+        if resumed:
+            logger.info(f"jobs: following {resumed} job(s) again after a restart")
+        return resumed
 
     # Longer than this and a WORKING update is the agent talking, not a
     # progress note. "Calling tools: web_request" is 30 characters; an outline

@@ -133,7 +133,8 @@ decides whether the turn is finished.
   (`MAX_MALFORMED_RECOVERIES`); then the turn ends with the error.
 - LEAN-LOOP-10: Any other `LLMError` ends the turn with an `error` event.
 - LEAN-LOOP-11: History is trimmed to `history_limit` messages without
-  starting in the middle of a tool block.
+  starting in the middle of a tool block. If no earlier cut gives a valid
+  tool chain, it cuts later instead (keeping less, never everything).
 - LEAN-LOOP-12: A tool call whose arguments arrive but are not a JSON object
   is repaired as soon as it is received: its arguments become
   `{"_unreadable_arguments": <length>}`, so the history stays valid. The
@@ -143,12 +144,26 @@ decides whether the turn is finished.
   LEAN-LOOP-9 advice and counts toward `MAX_MALFORMED_RECOVERIES`; one more
   ends the turn with an error. Before each request the whole history is
   checked the same way.
+- LEAN-LOOP-13: Each `run()` starts a new turn of its session, and a
+  `reset()` ends the current one. Turns run in threads, so a message can
+  arrive while an older turn is still inside a long tool call. The older turn
+  is then superseded: it adds nothing more to the history (not a model reply,
+  a tool result or an approval request), and ends its own task with a `final`
+  that says so and quotes the output of the tool it was waiting on. The new
+  turn first answers each of the older turn's open calls with a note that
+  its result will not be recorded, since every call must have an answer
+  before the next message.
+- LEAN-LOOP-14: Before each request, and when a turn starts, a `tool` message
+  that answers no open call of the assistant message before it (a stray or a
+  duplicate) is removed. OpenAI rejects the whole request for one, so a
+  session left broken would otherwise fail every turn from then on.
 
 **Interface:** `LeanLoop.run(query, session_id)`, `resume(session_id,
 approved)`, `reset(session_id)`, `reset_all()`, `context_report()`.
 
 **Tests:** `tests/test_lean_runtime.py`, `tests/test_file_tools.py`
-(`TestMalformedRecovery`), `tests/test_unreadable_tool_calls.py`.
+(`TestMalformedRecovery`), `tests/test_unreadable_tool_calls.py`,
+`tests/test_lean_overlapping_turns.py`.
 
 ## `agents/lean/runtime/skills.py`
 

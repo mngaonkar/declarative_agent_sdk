@@ -62,6 +62,8 @@
             <option value="all">auto, everything</option>
           </select>
         </label>
+        <button id="jobs-btn" class="btn ghost" hidden
+          title="What the agents are doing in this channel — check on or cancel a job">Jobs</button>
         <button id="halt-btn" class="btn danger" hidden>Stop</button>
         <button id="clear-channel" class="btn ghost" hidden
           title="Delete this channel's messages and start every member on a blank history">Clear conversation</button>
@@ -185,10 +187,15 @@
           <small>Off means agents run <code>exec_command</code> without asking.</small>
         </label>
         <label>Agent reply timeout (s) <input name="agent_timeout_seconds" type="number" min="10" max="86400">
-          <small>How long the board follows a turn. Dispatch submits the task and polls,
-                 so this is a budget on the agent's work — not a limit on how long it
-                 may stay quiet. Waiting for an approval does not spend it.</small>
+          <small>How long the channel waits for a turn. Past it the channel is told the
+                 agent is still working, and the board keeps following the job in the
+                 background (below) — it is never cancelled for this. Waiting for an
+                 approval does not spend it.</small>
         </label>
+        <div class="row">
+          <label>Then follow jobs for (h) <input name="job_follow_hours" type="number" min="0" max="720" step="0.5"></label>
+          <label>checking every (s) <input name="job_poll_seconds" type="number" min="1" max="3600"></label>
+        </div>
         <div class="row">
           <label>Poll every (s) <input name="poll_interval_seconds" type="number" min="1" max="60"></label>
           <label>backing off to (s) <input name="poll_max_interval_seconds" type="number" min="1" max="120"></label>

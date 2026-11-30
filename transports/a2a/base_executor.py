@@ -141,5 +141,13 @@ class BaseExecutor(AgentExecutor, ABC):
         context: RequestContext,
         event_queue: EventQueue
     ) -> None:
-        """Cancel execution - not currently supported."""
-        raise UnsupportedOperationError()
+        """
+        Cancel a running task (tasks/cancel), for agent-board's Jobs panel.
+
+        Only the terminal state is written here; the A2A server then cancels
+        the coroutine running execute(). A model call already under way is
+        not interrupted mid-request — the turn stops at its next step.
+        """
+        updater = TaskUpdater(event_queue, context.task_id, context.context_id)
+        await updater.cancel()
+        logger.info(f"task {context.task_id} cancelled at the caller's request")

@@ -146,6 +146,7 @@ class PendingApproval:
     consecutive_failures: int = 0
     no_tool_continues: int = 0
     tools_used_this_turn: bool = False
+    generation: int = 0
 
 
 @dataclass
@@ -235,6 +236,13 @@ class _TurnState:
     asked_for_an_answer: bool = False
     tools_called: List[str] = field(default_factory=list)
     malformed_recoveries: int = 0
+    # Which run of the session this is (see LeanLoop._stale). A newer message
+    # supersedes the turn: it then stops writing to the shared history.
+    session_id: str = ""
+    generation: int = 0
+    superseded: bool = False
+    late_tool: str = ""
+    late_output: str = ""
 
 
 class LeanLoop:
@@ -278,6 +286,13 @@ class LeanLoop:
 
         self._history: Dict[str, List[Dict[str, Any]]] = {}
         self._pending: Dict[str, PendingApproval] = {}
+        # Per session, the number of the newest turn. Turns run in threads and
+        # nothing stops a second message arriving while the first is still in
+        # a two-hour exec_command; without this the old turn appended its tool
+        # result after the new turn's messages — an orphan tool message that
+        # made every later request a 400 ("role 'tool' must be a response to a
+        # preceding message with 'tool_calls'").
+        self._generation: Dict[str, int] = {}
 
     def system_prompt(self) -> str:
         prompt = _BASE_PROMPT % {
@@ -331,13 +346,43 @@ class LeanLoop:
     def reset(self, session_id: str) -> None:
         self._history.pop(session_id, None)
         self._pending.pop(session_id, None)
+        self._begin_turn(session_id)        # a turn still running is now stale
 
     def reset_all(self) -> int:
         """Forget every session; returns how many there were."""
         count = len(set(self._history) | set(self._pending))
         self._history.clear()
         self._pending.clear()
+        for session_id in list(self._generation):
+            self._begin_turn(session_id)
         return count
+
+    def _begin_turn(self, session_id: str) -> int:
+        generation = self._generation.get(session_id, 0) + 1
+        self._generation[session_id] = generation
+        return generation
+
+    def _stale(self, turn: "_TurnState") -> bool:
+        """True once a newer message (or a reset) has taken over the session."""
+        return bool(turn.session_id) and (
+            self._generation.get(turn.session_id, 0) != turn.generation)
+
+    @staticmethod
+    def _superseded_event(turn: "_TurnState") -> "LoopEvent":
+        """
+        How a superseded turn ends: its task still gets an answer (the board
+        may be following it as a job), but the conversation is left alone.
+        """
+        text = ("A newer message arrived in this conversation while this turn "
+                "was still working, so it stopped here and its result was not "
+                "added to the conversation.")
+        if turn.late_tool:
+            output = turn.late_output.strip()
+            if len(output) > 3000:
+                output = output[:3000] + "\n...[truncated]"
+            text += (f"\n\nThe `{turn.late_tool}` call it was waiting on finished "
+                     f"with:\n```\n{output or '(no output)'}\n```")
+        return LoopEvent(kind="final", text=text)
 
     def _trim(self, history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if len(history) <= self.history_limit:
@@ -348,8 +393,15 @@ class LeanLoop:
             cut += 1
         # Walk cut earlier until the kept suffix has a valid tool-call chain
         # (no orphan tools, no assistant.tool_calls without responses).
+        start = cut
         while cut > 0 and not _tool_chain_valid(history[cut:]):
             cut -= 1
+        if not _tool_chain_valid(history[cut:]):
+            # Nothing earlier is valid either (a broken message lies in the
+            # kept part): keep less rather than everything.
+            cut = start
+            while cut < len(history) - 1 and not _tool_chain_valid(history[cut:]):
+                cut += 1
         trimmed = history[cut:]
         # Last resort: fill any remaining holes rather than send an invalid list.
         _close_open_tool_calls(trimmed, reason="Dropped by history trim.")
@@ -422,8 +474,11 @@ class LeanLoop:
         else:
             _close_open_tool_calls(
                 history,
-                reason="Incomplete tool batch left from a previous turn.",
+                reason=("Incomplete tool batch left from a previous turn (it may "
+                        "still be running; its result will not be added here)."),
             )
+        generation = self._begin_turn(session_id)
+        _drop_orphan_tool_messages(history)
 
         history.append({"role": "user", "content": query})
         history[:] = self._trim(history)
@@ -433,7 +488,7 @@ class LeanLoop:
         ]
         messages.extend(history)
 
-        turn = _TurnState()
+        turn = _TurnState(session_id=session_id, generation=generation)
         yield from self._drive(
             session_id, messages, history, self.max_tool_iterations, turn
         )
@@ -456,13 +511,21 @@ class LeanLoop:
             consecutive_failures=pending.consecutive_failures,
             no_tool_continues=pending.no_tool_continues,
             tools_used_this_turn=pending.tools_used_this_turn,
+            session_id=session_id,
+            generation=pending.generation,
         )
+        if self._stale(turn):
+            yield self._superseded_event(turn)
+            return
 
         stop_batch = False
         if i < len(tool_calls):
             failed = yield from self._execute_one(
                 messages, history, tool_calls[i], approved, turn
             )
+            if turn.superseded:
+                yield self._superseded_event(turn)
+                return
             if failed and turn.consecutive_failures >= self.max_step_retries:
                 stop_batch = True
             i += 1
@@ -480,12 +543,16 @@ class LeanLoop:
                     consecutive_failures=turn.consecutive_failures,
                     no_tool_continues=turn.no_tool_continues,
                     tools_used_this_turn=turn.tools_used_this_turn,
+                    generation=turn.generation,
                 )
                 yield from self._approval_event(call)
                 return
             failed = yield from self._execute_one(
                 messages, history, call, approved=True, turn=turn
             )
+            if turn.superseded:
+                yield self._superseded_event(turn)
+                return
             if failed and turn.consecutive_failures >= self.max_step_retries:
                 stop_batch = True
                 break
@@ -566,6 +633,9 @@ class LeanLoop:
     ) -> Iterator[LoopEvent]:
         while rounds_left > 0:
             rounds_left -= 1
+            if self._stale(turn):
+                yield self._superseded_event(turn)
+                return
 
             if rounds_left <= 1:
                 self._inject_system(messages, history, _BUDGET_NUDGE)
@@ -575,6 +645,10 @@ class LeanLoop:
             for past in messages:
                 if past.get("tool_calls"):
                     _repair_tool_calls(past["tool_calls"])
+
+            # Safety net: a tool message must answer the assistant message
+            # before it; one that does not fails every request from then on.
+            _drop_orphan_tool_messages(messages, history)
 
             # Safety net: OpenAI-compatible APIs reject incomplete tool batches.
             _close_open_tool_calls(
@@ -608,6 +682,11 @@ class LeanLoop:
                 continue
             except LLMError as exc:
                 yield LoopEvent(kind="error", text=f"LLM error: {exc}")
+                return
+
+            if self._stale(turn):
+                # Answered after a newer message took over: dropped, unread.
+                yield self._superseded_event(turn)
                 return
 
             tool_calls = message.get("tool_calls") or []
@@ -719,6 +798,7 @@ class LeanLoop:
                         consecutive_failures=turn.consecutive_failures,
                         no_tool_continues=turn.no_tool_continues,
                         tools_used_this_turn=turn.tools_used_this_turn,
+                        generation=turn.generation,
                     )
                     yield from self._approval_event(call)
                     return
@@ -726,6 +806,9 @@ class LeanLoop:
                 failed = yield from self._execute_one(
                     messages, history, call, approved=True, turn=turn
                 )
+                if turn.superseded:
+                    yield self._superseded_event(turn)
+                    return
                 if failed and turn.consecutive_failures >= self.max_step_retries:
                     stop_batch = True
                     break
@@ -846,6 +929,12 @@ class LeanLoop:
                 "The tool was not executed. Do not retry unless the user asks."
             )
             yield LoopEvent(kind="status", text=f"Denied tool: {name}")
+
+        if self._stale(turn):
+            turn.superseded = True
+            turn.late_tool = name
+            turn.late_output = output
+            return False
 
         failed = _tool_result_failed(output) if approved else False
         if failed:
@@ -1082,6 +1171,39 @@ def _elide_arguments(arguments: str, limit: int) -> str:
             parsed[key] = _elide_mark(len(value))
     # sort_keys=False keeps the author's order, which keeps the bytes stable.
     return json.dumps(parsed, sort_keys=False, ensure_ascii=False)
+
+
+def _orphan_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Tool messages that do not answer an open call of the assistant before them."""
+    orphans: List[Dict[str, Any]] = []
+    open_ids: set = set()
+    for msg in messages:
+        if msg.get("role") == "tool":
+            tid = msg.get("tool_call_id")
+            if tid and tid in open_ids:
+                open_ids.discard(tid)
+            else:
+                orphans.append(msg)
+            continue
+        open_ids = {
+            call.get("id") for call in (msg.get("tool_calls") or [])
+            if isinstance(call, dict) and call.get("id")
+        } if msg.get("role") == "assistant" else set()
+    return orphans
+
+
+def _drop_orphan_tool_messages(messages: List[Dict[str, Any]],
+                               *others: List[Dict[str, Any]]) -> int:
+    """Remove orphan tool messages (found in `messages`) from every list given."""
+    orphans = _orphan_tool_messages(messages)
+    if not orphans:
+        return 0
+    bad = {id(m) for m in orphans}
+    for target in (messages, *others):
+        target[:] = [m for m in target if id(m) not in bad]
+    logger.warning(f"[loop] dropped {len(orphans)} tool message(s) that answered no "
+                   "preceding tool call")
+    return len(orphans)
 
 
 def _tool_chain_valid(messages: List[Dict[str, Any]]) -> bool:

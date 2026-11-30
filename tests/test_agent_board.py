@@ -2125,20 +2125,23 @@ class TestDispatchFailureMessages:
     @pytest.mark.asyncio
     async def test_a_slow_agent_is_followed_then_released(self, store, monkeypatch):
         """
-        The budget bounds the agent's work. When it runs out the task is left
-        alone — not cancelled — and the channel says which task it was.
+        The budget bounds how long the channel waits, not the job: past it the
+        channel is told, the board keeps following in the background, and the
+        result is posted when it comes (ROUTER-JOB-2). The task is never cancelled.
         """
         router, agent, channel = _polling_board(
             store, monkeypatch,
             tasks=[_fake_task("working", "thinking"), _fake_task("working", "thinking")],
         )
         store.update_settings({
-            "agent_timeout_seconds": 0, "poll_interval_seconds": 1,
+            "agent_timeout_seconds": 0, "poll_interval_seconds": 1, "job_poll_seconds": 1,
         })
         await router.dispatch(channel["id"], agent, "go", "you")
-        last = store.messages(channel["id"])[-1]["text"]
-        assert "still working after 0s" in last
-        assert "has not been cancelled" in last
+        texts = [m["text"] for m in store.messages(channel["id"])]
+        assert any("still working after 0s" in t and "keeps following job #" in t for t in texts)
+        assert any(t.startswith("↳ @") and "finished job #" in t for t in texts)
+        (job,) = store.jobs(channel["id"])
+        assert job["state"] == "completed"
 
 
 class TestSettingsDrift:

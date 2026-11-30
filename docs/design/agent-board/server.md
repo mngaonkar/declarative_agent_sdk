@@ -70,6 +70,11 @@ stream and the static UI.
   `set_env_var` on each attached agent's machine (AC-MACH-11); it is not
   stored, logged or returned (MCP-CAT-3).
 
+**Rules — jobs:**
+
+- AC-SERVER-16: On start-up the app asks the router to follow open jobs again
+  (ROUTER-JOB-6); a failure there is logged and the board starts anyway.
+
 **Rules — logs:**
 
 - AC-SERVER-9: `GET /api/logs?after=&level=&q=&limit=` pages the control log
@@ -117,6 +122,8 @@ stream and the static UI.
 | POST / DELETE | `/api/channels/{id}/members[/{agent_id}]` | join / leave |
 | GET / POST | `/api/channels/{id}/messages` | read / post (posting dispatches) |
 | POST | `/api/channels/{id}/halt`, `/auto-approve` | ROUTER-HALT-1, ROUTER-APPR-2 |
+| GET | `/api/channels/{id}/jobs` | the channel's jobs, newest first (ROUTER-JOB-4) |
+| POST | `/api/jobs/{id}/check`, `/cancel` | poll now; ask the agent to cancel (ROUTER-JOB-5) |
 | PUT | `/api/channels/{id}/primary` | set (`agent_id`) or clear (`null`) the primary agent, noted in the channel (ROUTER-PRIMARY-1) |
 | POST | `/api/approvals/{id}` | answer a pending tool approval |
 | GET / PUT | `/api/settings` | AC-STORE-5 |
