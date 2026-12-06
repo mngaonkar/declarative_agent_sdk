@@ -935,6 +935,15 @@ fi
 
 PIP_FLAGS="--upgrade"
 [ "${FORCE_REINSTALL:-0}" -eq 1 ] && PIP_FLAGS="--upgrade --reinstall"
+# cryptography 49+ publishes macOS wheels for Apple silicon only, so on an
+# Intel Mac uv picked the newest version and built it from source — which
+# needs a working Rust, and an iMac's Homebrew Rust did not link against its
+# LLVM. Wheels only for it: uv then settles on the newest version that has
+# an Intel wheel (48.x). Elsewhere a source build stays possible, which a
+# platform without any cryptography wheel (32-bit ARM) relies on.
+if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "x86_64" ]; then
+  PIP_FLAGS="$PIP_FLAGS --only-binary cryptography"
+fi
 # shellcheck disable=SC2086
 quiet_or_die "installing '$WHEEL_SPEC' failed" \
   uv pip install --python "$VENV/bin/python" $PIP_FLAGS "$WHEEL_SPEC"
