@@ -176,11 +176,18 @@ USAGE
   fi
   info "installing the SDK from ${SOURCE:-$REPO_URL@$REF} (this can take a few minutes)"
   # --force: replace an earlier install, which is what an upgrade is.
+  local EXTRA=""
+  # cryptography 49+ has macOS wheels for Apple silicon only; on an Intel Mac
+  # take the newest one with a wheel (48.x) instead of compiling it with Rust.
+  if [ "$OS" = "Darwin" ] && [ "$(uname -m)" = "x86_64" ]; then
+    EXTRA="--no-build-package cryptography"
+  fi
   if [ "$DRY_RUN" -eq 1 ]; then
-    info "[dry-run] uv tool install --force --python $PYTHON_VERSION '$SPEC'"
+    info "[dry-run] uv tool install --force --python $PYTHON_VERSION $EXTRA '$SPEC'"
   else
     local OUT
-    if ! OUT="$(uv tool install --force --python "$PYTHON_VERSION" "$SPEC" 2>&1)"; then
+    # shellcheck disable=SC2086
+    if ! OUT="$(uv tool install --force --python "$PYTHON_VERSION" $EXTRA "$SPEC" 2>&1)"; then
       die "installing the SDK failed:
 $(printf '%s\n' "$OUT" | tail -n 20 | sed 's/^/    /')"
     fi
