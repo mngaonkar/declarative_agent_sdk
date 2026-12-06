@@ -377,7 +377,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
             return []
         await in_thread(
             store.set_machine_status, int(machine["id"]),
-            "ready" if probe.get("uv") else "no-uv",
+            "ready" if probe.get("fetch") else "no-curl",
             probe.get("error", ""), probe.get("os", ""), probe.get("interfaces"),
             probe.get("runners"))
         return [str(i.get("address") or "") for i in probe.get("interfaces") or []]
@@ -516,7 +516,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
         probe = await in_thread(driver.probe, machine)
         await in_thread(
             store.set_machine_status, int(machine["id"]),
-            "ready" if probe["ok"] and probe["uv"] else ("unreachable" if not probe["ok"] else "no-uv"),
+            "ready" if probe["ok"] and probe["fetch"] else ("unreachable" if not probe["ok"] else "no-curl"),
             probe.get("error", ""), probe.get("os", ""), probe.get("interfaces"),
             probe.get("runners"),
         )
@@ -537,7 +537,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
         probe = await in_thread(driver.probe, machine)
         await in_thread(
             store.set_machine_status, int(machine["id"]),
-            "ready" if probe["ok"] and probe["uv"] else ("unreachable" if not probe["ok"] else "no-uv"),
+            "ready" if probe["ok"] and probe["fetch"] else ("unreachable" if not probe["ok"] else "no-curl"),
             probe.get("error", ""), probe.get("os", ""), probe.get("interfaces"),
             probe.get("runners"),
         )
@@ -560,7 +560,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
         if probe["ok"]:
             await in_thread(
                 store.set_machine_status, int(machine["id"]),
-                "ready" if probe["uv"] else "no-uv",
+                "ready" if probe["fetch"] else "no-curl",
                 probe.get("error", ""), probe.get("os", ""), probe.get("interfaces"),
             probe.get("runners"),
             )

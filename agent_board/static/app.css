@@ -534,3 +534,4 @@ td.agent-name.tinted { font-weight: 600; }
 .job-status { font-family: var(--mono); font-size: 11px; white-space: pre-wrap; }
 .job .btns { display: flex; gap: 6px; align-items: center; }
 .job-toggle { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+#toast.sticky { cursor: pointer; user-select: text; white-space: pre-wrap; max-width: min(720px, 92vw); }

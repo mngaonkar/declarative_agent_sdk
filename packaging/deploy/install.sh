@@ -25,11 +25,17 @@
 # The provider's key is read from this script's own environment, or seeded from
 # a file with --env-file.
 #
-# Requires: uv (https://astral.sh/uv).
+# Requires: bash, and curl or wget. Everything else — uv, Python, the SDK and
+# supervisord — is downloaded into the agents root and used from there only
+# (DEPLOY-INST-15), so what is on the machine does not change how agents run.
 
 set -euo pipefail
 
 PYTHON_VERSION="3.14"          # pinned: several dependencies have no 3.15 wheels
+# The uv this script downloads and uses, whatever uv the machine may have: a
+# known version is what makes installs repeatable. An old one offered only a
+# crashing Python 3.14 alpha; a newer one is a deliberate bump here.
+UV_VERSION="0.13.13"
 # A supervised agent gets this PATH and nothing else — a login shell's PATH is
 # not inherited. /Library/TeX/texbin is here because an agent asked to turn
 # Markdown into a PDF finds pandoc on the Homebrew prefix and then fails on a
@@ -110,6 +116,98 @@ else
     printf 'warning: %s\n' "using legacy agents root $LEGACY_ROOT (new installs use ~/.declarative-agent; to move, uninstall these agents, stop their supervisord, remove $LEGACY_ROOT and reinstall)" >&2
   fi
 fi
+
+# --- the installer's own uv (DEPLOY-INST-15) ---------------------------------
+#
+# Downloaded into the agents root on first use and the only uv this script
+# runs: not one on PATH, not the machine's uv.toml (UV_NO_CONFIG), not its
+# shared cache. Agents' MCP servers run through it too (`uvx`, on the service
+# PATH below).
+UV_HOME="$AGENTS_ROOT/.uv"
+UV_BIN="$UV_HOME/bin/uv"
+SERVICE_PATH="$UV_HOME/bin:$SERVICE_PATH"
+UV_READY=0
+
+ensure_uv() {
+  [ "$UV_READY" -eq 1 ] && return 0
+  if [ ! -x "$UV_BIN" ] || [ "$("$UV_BIN" --version 2>/dev/null | awk '{print $2}')" != "$UV_VERSION" ]; then
+    local url="https://astral.sh/uv/$UV_VERSION/install.sh" fetch out
+    if command -v curl >/dev/null 2>&1; then
+      fetch="curl -LsSf --retry 3 $url"
+    elif command -v wget >/dev/null 2>&1; then
+      fetch="wget -qO- $url"
+    else
+      die "downloading uv needs curl or wget, and this machine has neither"
+    fi
+    mkdir -p "$UV_HOME/bin"
+    # UV_UNMANAGED_INSTALL: put uv exactly there, and touch no shell profile.
+    # shellcheck disable=SC2086
+    if ! out="$($fetch | env UV_UNMANAGED_INSTALL="$UV_HOME/bin" sh 2>&1)"; then
+      die "could not download uv $UV_VERSION from $url
+$(printf '%s\n' "$out" | tail -n 20 | sed 's/^/    /')"
+    fi
+    [ -x "$UV_BIN" ] || die "the uv installer left no uv at $UV_BIN"
+    info "  installed uv $UV_VERSION in $UV_HOME"
+  fi
+  UV_READY=1
+}
+
+# Every `uv` in this script is this one.
+uv() {
+  ensure_uv
+  env -u VIRTUAL_ENV UV_NO_CONFIG=1 UV_CACHE_DIR="$UV_HOME/cache" \
+    UV_PYTHON_DOWNLOADS=automatic "$UV_BIN" "$@"
+}
+
+# A Python runtime of our own in $1 (python-build-standalone, which links only
+# to the OS's libraries), installed on first use; prints its executable.
+# Not `uv python find`: it prefers an active venv or a system Python.
+private_python() {
+  local dir="$1" exe
+  exe="$(stable_python_in "$dir")"
+  if [ -z "$exe" ]; then
+    ensure_uv
+    quiet_or_die "could not install python $PYTHON_VERSION in $dir" \
+      uv_python_install "$dir"
+    exe="$(stable_python_in "$dir")"
+    [ -n "$exe" ] || die "uv $UV_VERSION installed no stable python $PYTHON_VERSION in $dir"
+    info "  installed a private python runtime: $exe"
+  fi
+  printf '%s\n' "$exe"
+}
+
+uv_python_install() {
+  # UV_PYTHON_BIN_DIR keeps `python3.14` links out of ~/.local/bin, where
+  # newer uv versions put them by default.
+  UV_PYTHON_INSTALL_DIR="$1" UV_PYTHON_BIN_DIR="$1/bin" uv python install "$PYTHON_VERSION"
+}
+
+stable_python_in() {
+  # The newest stable build of $PYTHON_VERSION in $1. `|| true` throughout:
+  # finding nothing is an answer, and under `set -euo pipefail` grep's
+  # "no match" status would end the script.
+  ls -d "$1"/cpython-"$PYTHON_VERSION"*/bin/python"$PYTHON_VERSION" 2>/dev/null \
+    | grep -v -e freethreaded -e '[0-9]a[0-9]' -e '[0-9]b[0-9]' -e '[0-9]rc[0-9]' \
+    | sort -V | tail -n 1 || true
+}
+
+# A venv in $1 on the python $2; one on any other runtime is rebuilt.
+venv_on() {
+  local venv="$1" python="$2" base
+  if [ -x "$venv/bin/python" ]; then
+    base="$("$venv/bin/python" -c 'import sys; print(sys.base_prefix)' 2>/dev/null || true)"
+    if [ -n "$base" ]; then
+      case "$python" in
+        "$base"/*) return 0 ;;
+      esac
+    fi
+    info "  rebuilding $venv on its own python (was: ${base:-unusable})"
+    rm -rf "$venv"
+  fi
+  ensure_uv
+  quiet_or_die "could not create a python $PYTHON_VERSION venv at $venv" \
+    uv venv --python "$python" "$venv"
+}
 
 SUPERVISOR_HOME="$AGENTS_ROOT/$SUPERVISOR_DIRNAME"
 SUPERVISOR_VENV="$SUPERVISOR_HOME/.venv"
@@ -363,12 +461,18 @@ ensure_supervisor_installed() {
   Use a shorter agents root, e.g. --prefix under /opt."
   fi
 
-  if [ ! -x "$SUPERVISOR_VENV/bin/supervisord" ]; then
-    info "  installing supervisord"
-    quiet_or_die "could not create the supervisord venv at $SUPERVISOR_VENV" \
-      uv venv --python "$PYTHON_VERSION" "$SUPERVISOR_VENV"
-    quiet_or_die "could not install supervisor into $SUPERVISOR_VENV" \
-      uv pip install --python "$SUPERVISOR_VENV/bin/python" supervisor
+  # Its own runtime too, like each agent's (DEPLOY-INST-15). One on another
+  # Python is moved only while supervisord is stopped: rebuilding the venv a
+  # running supervisord loads its modules from would pull it out from under it.
+  if [ ! -x "$SUPERVISOR_VENV/bin/supervisord" ] || ! supervisor_running; then
+    local sup_python
+    sup_python="$(private_python "$SUPERVISOR_HOME/python")"
+    venv_on "$SUPERVISOR_VENV" "$sup_python"
+    if [ ! -x "$SUPERVISOR_VENV/bin/supervisord" ]; then
+      info "  installing supervisord"
+      quiet_or_die "could not install supervisor into $SUPERVISOR_VENV" \
+        uv pip install --python "$SUPERVISOR_VENV/bin/python" supervisor
+    fi
   fi
 
   [ -f "$SUPERVISOR_CONF" ] || { write_supervisor_conf; info "  wrote $SUPERVISOR_CONF"; }
@@ -651,20 +755,7 @@ if [ -n "$ENV_FILE" ]; then
   [ -f "$ENV_FILE" ] || die "--env-file not found: $ENV_FILE"
 fi
 
-# uv's own installer puts it in ~/.local/bin (older ones, ~/.cargo/bin), which
-# a non-interactive SSH command does not have on PATH: Ubuntu's ~/.bashrc
-# returns before adding it, and ~/.profile is read by login shells only. On a
-# Mac, Homebrew's directories are missing too (/etc/zprofile adds them, and
-# only for login shells), so `brew install uv` went unseen. Look in all of
-# them, appended so a uv already on PATH still wins.
-PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
-export PATH
-
-command -v uv >/dev/null || die "uv is required but not on PATH.
-  Arch: sudo pacman -S uv | Debian: sudo apt install uv | macOS: brew install uv
-  Any:  curl -LsSf https://astral.sh/uv/install.sh | sh
-  pip is not an alternative: it cannot resolve this dependency set and exits
-  with 'resolution-too-deep' after several minutes."
+# No uv check: this script downloads its own (ensure_uv) on first use.
 
 PROGRAM="$NAME"
 
@@ -926,12 +1017,21 @@ fi
 # --- install the SDK -------------------------------------------------------
 
 VENV="$PREFIX/.venv"
-if [ ! -x "$VENV/bin/python" ]; then
-  # uv downloads the interpreter if the host has no 3.14.
-  quiet_or_die "could not create a python $PYTHON_VERSION venv at $VENV" \
-    uv venv --python "$PYTHON_VERSION" "$VENV"
-  info "  created venv on python $PYTHON_VERSION"
-fi
+# The agent gets its own Python runtime, in its own folder, rather than the
+# shared one uv keeps in ~/.local/share/uv or whatever the machine has
+# (DEPLOY-INST-15):
+#  - it depends on nothing installed on the host (python-build-standalone links
+#    only to the OS's own libraries), so a host without Python works, and a
+#    `uv python uninstall` or a Homebrew upgrade cannot break it;
+#  - its executable is used by this agent alone. The macOS firewall allows
+#    programs, not ports, so allowing a shared Python opens every script run
+#    with it; allowing this one opens only the agent (DEPLOY-INST-16).
+# Removing the agent's folder removes its runtime too.
+RUNTIME_DIR="$PREFIX/python"
+ensure_uv
+RUNTIME_PY="$(private_python "$RUNTIME_DIR")"
+venv_on "$VENV" "$RUNTIME_PY"
+info "  venv on $("$VENV/bin/python" -V 2>&1)"
 
 PIP_FLAGS="--upgrade"
 [ "${FORCE_REINSTALL:-0}" -eq 1 ] && PIP_FLAGS="--upgrade --reinstall"
@@ -949,6 +1049,40 @@ quiet_or_die "installing '$WHEEL_SPEC' failed" \
   uv pip install --python "$VENV/bin/python" $PIP_FLAGS "$WHEEL_SPEC"
 SDK_VERSION="$("$VENV/bin/declarative-agent" version 2>/dev/null | awk '{print $2}')"
 info "  installed SDK ${SDK_VERSION:-unknown}"
+
+# --- macOS firewall (DEPLOY-INST-16) ---------------------------------------
+#
+# With the application firewall on, a program nobody approved cannot accept
+# connections, and a background agent never shows the "allow incoming
+# connections?" prompt: the agent runs and answers on its own machine, while
+# every other machine's connection times out. Approve this agent's runtime,
+# which nothing else runs. That needs root; without it, say exactly what to run.
+WARNINGS=""
+FW=/usr/libexec/ApplicationFirewall/socketfilterfw
+if [ "$OS" = "Darwin" ] && [ -x "$FW" ] && "$FW" --getglobalstate 2>/dev/null | grep -q "enabled"; then
+  AGENT_EXE="$("$VENV/bin/python" -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+  # Read the approved list itself: --getappblocked answers "permitted" on
+  # recent macOS even for a program the firewall has never seen (and then
+  # blocks). Each entry is "N : <path>" followed by its "(Allow …)" line.
+  fw_allows() {
+    "$FW" --listapps 2>/dev/null | awk -v p="$1" '
+      found { if ($0 ~ /Allow/) ok = 1; found = 0 }
+      { sub(/[ \t]+$/, "") }
+      /^[0-9]+ :/ { path = $0; sub(/^[0-9]+ :[ \t]*/, "", path); if (path == p) found = 1 }
+      END { exit !ok }'
+  }
+  if fw_allows "$AGENT_EXE"; then
+    info "  macOS firewall: already allows $AGENT_EXE"
+  elif { [ "$IS_ROOT" -eq 1 ] && "$FW" --add "$AGENT_EXE" >/dev/null 2>&1 \
+           && "$FW" --unblockapp "$AGENT_EXE" >/dev/null 2>&1; } \
+       || { sudo -n true 2>/dev/null && sudo -n "$FW" --add "$AGENT_EXE" >/dev/null 2>&1 \
+           && sudo -n "$FW" --unblockapp "$AGENT_EXE" >/dev/null 2>&1; }; then
+    info "  macOS firewall: allowed incoming connections for $AGENT_EXE"
+  else
+    WARNINGS="The macOS firewall on $(hostname -s 2>/dev/null || echo 'this machine') blocks this agent, so other machines cannot reach it. Allow only this agent's Python there with: sudo $FW --add '$AGENT_EXE' && sudo $FW --unblockapp '$AGENT_EXE'"
+    warn "$WARNINGS"
+  fi
+fi
 
 if [ "$IS_ROOT" -eq 1 ]; then
   chown -R "$SERVICE_USER:$SERVICE_GROUP" "$PREFIX"
@@ -1245,6 +1379,8 @@ EOF
     problems_json="$problems_json\"$(json_escape "$BUILD_ERR")\""
   fi
   problems_json="$problems_json]"
+  warnings_json="[]"
+  [ -n "$WARNINGS" ] && warnings_json="[\"$(json_escape "$WARNINGS")\"]"
 
   cat <<JSON
 {"name":"$(json_escape "$NAME")",
@@ -1266,8 +1402,10 @@ EOF
  "sdk_source":"$(json_escape "$SOURCE_LABEL")",
  "run_command":"$(json_escape "$VENV/bin/python $PREFIX/run_server.py")",
  "uninstall_command":"$(json_escape "$UNINSTALL_HINT --name $NAME")",
+ "python":"$(json_escape "$RUNTIME_PY")",
  "ready":$READY,
- "problems":$problems_json}
+ "problems":$problems_json,
+ "warnings":$warnings_json}
 JSON
 else
   if [ "$READY" = "false" ]; then

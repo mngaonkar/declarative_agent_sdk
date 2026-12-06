@@ -337,25 +337,30 @@ class MachineDriver:
         try:
             out = self.run(
                 machine,
-                # Same extra directories install.sh searches: uv's installer
-                # uses ~/.local/bin, and on a Mac Homebrew's directories —
-                # neither is on an SSH command's PATH.
-                'PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"; '
-                "uname -s; command -v uv >/dev/null 2>&1 && echo uv-ok || echo uv-missing; "
+                # install.sh brings its own uv and Python (DEPLOY-INST-15); all
+                # it needs from the machine is a way to download them. Homebrew's
+                # directories are not on an SSH command's PATH on a Mac.
+                'PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; '
+                "uname -s; { command -v curl || command -v wget; } >/dev/null 2>&1 "
+                "&& echo fetch-ok || echo fetch-missing; "
                 # What most stdio MCP servers run through (MCP-BOARD-4).
                 "for r in npx uvx; do command -v $r >/dev/null 2>&1 && echo runner-$r; done; "
                 f"echo {_IFACE_MARK}; {_LIST_INTERFACES}",
                 timeout=30,
             )
         except MachineError as exc:
-            return {"ok": False, "os": "", "uv": False, "interfaces": [], "runners": None,
+            return {"ok": False, "os": "", "fetch": False, "interfaces": [], "runners": None,
                     "error": exc.detail()}
 
         head, _, iface_block = out.partition(_IFACE_MARK)
         lines = [line.strip() for line in head.splitlines() if line.strip()]
         os_kind = lines[0] if lines else ""
-        has_uv = "uv-ok" in lines
+        can_fetch = "fetch-ok" in lines
         runners = [line[len("runner-"):] for line in lines if line.startswith("runner-")]
+        # Every agent install brings its own uv, uvx included, on the agent's
+        # PATH (DEPLOY-INST-15): an agent here always has uvx.
+        if "uvx" not in runners:
+            runners.append("uvx")
         interfaces = _parse_interfaces(iface_block)
 
         # If the listing came back empty or missed it, the address this driver
@@ -371,12 +376,12 @@ class MachineDriver:
         return {
             "ok": True,
             "os": os_kind,
-            "uv": has_uv,
+            "fetch": can_fetch,
             "interfaces": interfaces,
             "runners": runners,
-            "error": "" if has_uv else (
-                "uv is not installed on this machine — install.sh requires it "
-                "(https://astral.sh/uv); pip cannot resolve the SDK's dependencies"
+            "error": "" if can_fetch else (
+                "this machine has neither curl nor wget — install.sh needs one to "
+                "download uv and Python into the agents' folder"
             ),
         }
 

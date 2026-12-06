@@ -56,8 +56,9 @@ config and a supervisord program, then starts it and reports the result.
 - DEPLOY-INST-1: Agents live under `AGENTS_ROOT`: `~/.declarative-agent` for a
   user, `/opt/declarative-agent` for root. One folder per agent
   (`--prefix` overrides) holding `agent.yaml`, `instructions.md`,
-  `run_server.py`, `.env` (mode 0600), `.venv/`, `skills/`, `workspace/`,
-  `logs/` and `.agent-meta` (JSON about the install).
+  `run_server.py`, `.env` (mode 0600), `python/` (its own runtime,
+  DEPLOY-INST-15), `.venv/`, `skills/`, `workspace/`, `logs/` and
+  `.agent-meta` (JSON about the install).
 - DEPLOY-INST-2: One supervisord per machine, in `AGENTS_ROOT/supervisor`,
   runs every agent. Each agent is one program file in `conf.d/`, with
   `autostart` and `autorestart` on.
@@ -111,6 +112,33 @@ config and a supervisord program, then starts it and reports the result.
   supervisord is handed over to the boot service. If the boot service does
   not bring supervisord up, it is started directly, so agents are never left
   down. Without lingering on Linux, boot start is skipped with a warning.
+
+**Rules — runtime and firewall:**
+
+- DEPLOY-INST-15: An install depends on nothing on the machine but `bash` and
+  `curl` or `wget`. Everything else is downloaded into the agents root and
+  used from there only:
+  - **uv**: the pinned `UV_VERSION`, in `AGENTS_ROOT/.uv/bin` (Astral's
+    installer with `UV_UNMANAGED_INSTALL`, so no shell profile or
+    `~/.local/bin` is touched), with its own cache, ignoring any uv on PATH
+    and any `uv.toml` (`UV_NO_CONFIG`). It is replaced when its version is
+    not `UV_VERSION`. Its `uvx` is on the agents' PATH for MCP servers.
+  - **Python**: each agent's own runtime in `<prefix>/python`, and
+    supervisord's in `AGENTS_ROOT/supervisor/python`, by `uv python install`
+    (python-build-standalone, which links only to the OS's libraries). Only
+    a stable build is used; never a system Python or uv's shared runtimes.
+  - **venvs**: each built on its own runtime. An agent's `.venv` on any other
+    Python is rebuilt; supervisord's only while supervisord is stopped, as
+    its running process loads modules from it.
+  The JSON result names the agent's runtime as `python`.
+- DEPLOY-INST-16: On macOS with the application firewall on, the agent's
+  runtime, which nothing else runs, is allowed incoming connections, as root
+  or with password-less sudo. The firewall allows programs, not ports, and an
+  agent under supervisord never sees its prompt: unapproved, it answers on its
+  own machine while every other machine times out. Without the rights to
+  approve it, the install still succeeds, with a `warnings` entry in the JSON
+  result giving the exact command to run. The board shows it in the create
+  or reinstall message, which stays open until clicked.
 
 ## `packaging/deploy/uninstall.sh`
 
