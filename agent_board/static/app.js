@@ -111,12 +111,29 @@ function showStale(text) {
   banner.classList.remove('hidden');
 }
 
-function toast(message, bad = false) {
+function toast(message, bad = false, sticky = false) {
   $('#toast')?.remove();
   const node = el('div', bad ? 'bad' : '', message);
   node.id = 'toast';
   document.body.appendChild(node);
+  if (sticky) {
+    // Something to act on (a command to copy): it stays until clicked away.
+    node.classList.add('sticky');
+    node.title = 'Click to close';
+    node.onclick = (event) => {
+      if (!window.getSelection()?.toString()) node.remove();
+      event.stopPropagation();
+    };
+    return;
+  }
   setTimeout(() => node.remove(), bad ? 9000 : 4000);
+}
+
+/* What install.sh warns about without failing (DEPLOY-INST-16), as text to
+   append to the create/reinstall message; '' when there is nothing. */
+function installWarnings(result) {
+  const warnings = Array.isArray(result?.warnings) ? result.warnings : [];
+  return warnings.length ? `\n\n⚠ ${warnings.join('\n⚠ ')}` : '';
 }
 
 /* ── bootstrap ──────────────────────────────────────────────────────── */
@@ -1604,10 +1621,13 @@ function openReinstall(agent) {
       const address = result.address_fixed
         ? ` — ${result.address_fixed}`
         : (result.kept_address ? '' : ' — address re-detected by install.sh');
-      toast(result.agent?.ready
+      // DEPLOY-INST-16: e.g. a macOS firewall blocking the agent, with the
+      // command that allows it. The agent runs; other machines cannot reach it.
+      const warnings = installWarnings(result.result);
+      toast((result.agent?.ready
         ? `${fqn(agent)} reinstalled${address}`
-        : `${fqn(agent)} reinstalled but not ready: ${list || 'see its log'}${address}`,
-        !result.agent?.ready);
+        : `${fqn(agent)} reinstalled but not ready: ${list || 'see its log'}${address}`)
+        + warnings, !result.agent?.ready || Boolean(warnings), Boolean(warnings));
       load();
     } catch (error) {
       toast(`Reinstall failed: ${error.message}`, true);
@@ -2932,12 +2952,13 @@ $('#new-agent').onclick = () => {
       });
       closeModal();
       const problems = result.result.problems;
-      toast(result.agent.ready
+      const warnings = installWarnings(result.result);
+      toast((result.agent.ready
         ? `Created ${fqn(result.agent)} at ${result.agent.url}` +
           (result.result.sdk_source ? ` (${result.result.sdk_source})` : '')
         : `Installed ${result.agent.name}, but it cannot start:\n${
-            Array.isArray(problems) ? problems.join('\n') : problems || 'unknown'}`,
-        !result.agent.ready);
+            Array.isArray(problems) ? problems.join('\n') : problems || 'unknown'}`)
+        + warnings, !result.agent.ready || Boolean(warnings), Boolean(warnings));
       load();
     } catch (error) {
       toast(error.message, true);

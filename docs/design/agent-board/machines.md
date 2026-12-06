@@ -23,10 +23,13 @@ supervisord. A thin wrapper over [install.sh](../deploy.md).
 
 **Rules — probing:**
 
-- AC-MACH-4: `probe` checks reachability, `uv`, the OS, and lists the
+- AC-MACH-4: `probe` checks reachability, that `curl` or `wget` is there
+  (`fetch`; install.sh downloads its own uv and Python, DEPLOY-INST-15, so
+  "no-curl" is the one prerequisite a machine can lack), the OS, and lists the
   machine's addresses (interfaces), which the create form offers and the bind
   check uses (AC-SERVER-6). It also reports which of `npx` and `uvx` are on
-  the machine (`runners`, MCP-BOARD-4).
+  the machine (`runners`, MCP-BOARD-4); `uvx` always is, since every agent
+  install brings it.
 
 **Rules — installing:**
 

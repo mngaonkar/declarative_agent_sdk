@@ -47,7 +47,7 @@ def mac(plane, monkeypatch):
 
     def probe(m):
         probes.append(m["name"])
-        return {"ok": True, "uv": True, "os": "Darwin", "interfaces": MAC}
+        return {"ok": True, "fetch": True, "os": "Darwin", "interfaces": MAC}
 
     monkeypatch.setattr(plane.driver, "probe", probe)
     machine["probes"] = probes

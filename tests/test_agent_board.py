@@ -427,7 +427,7 @@ class TestMachineApi:
                                headers=AUTH)
         assert response.status_code == 200
         assert response.json()["probe"]["ok"] is True
-        assert response.json()["machine"]["status"] in ("ready", "no-uv")
+        assert response.json()["machine"]["status"] in ("ready", "no-curl")
 
     def test_host_is_required_for_a_remote(self, client):
         assert client.post("/api/machines", json={"name": "x"}, headers=AUTH).status_code == 400
