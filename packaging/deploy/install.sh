@@ -653,9 +653,11 @@ fi
 
 # uv's own installer puts it in ~/.local/bin (older ones, ~/.cargo/bin), which
 # a non-interactive SSH command does not have on PATH: Ubuntu's ~/.bashrc
-# returns before adding it, and ~/.profile is read by login shells only. Look
-# there too, appended so a system uv still wins.
-PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin"
+# returns before adding it, and ~/.profile is read by login shells only. On a
+# Mac, Homebrew's directories are missing too (/etc/zprofile adds them, and
+# only for login shells), so `brew install uv` went unseen. Look in all of
+# them, appended so a uv already on PATH still wins.
+PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
 export PATH
 
 command -v uv >/dev/null || die "uv is required but not on PATH.

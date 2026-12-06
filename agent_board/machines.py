@@ -338,8 +338,9 @@ class MachineDriver:
             out = self.run(
                 machine,
                 # Same extra directories install.sh searches: uv's installer
-                # uses ~/.local/bin, which an SSH command's PATH usually lacks.
-                'PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin"; '
+                # uses ~/.local/bin, and on a Mac Homebrew's directories —
+                # neither is on an SSH command's PATH.
+                'PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"; '
                 "uname -s; command -v uv >/dev/null 2>&1 && echo uv-ok || echo uv-missing; "
                 # What most stdio MCP servers run through (MCP-BOARD-4).
                 "for r in npx uvx; do command -v $r >/dev/null 2>&1 && echo runner-$r; done; "
