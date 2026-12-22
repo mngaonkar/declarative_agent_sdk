@@ -5,6 +5,7 @@ const state = {
   channelId: null, messages: [], members: [], halted: false, autoApprove: '',
   typing: new Set(), approvals: new Map(), lastId: 0, needsAuth: false,
   contexts: {}, mcp: {}, mcpCatalog: [], mcpPresets: [], providers: { endpoints: {}, listable: [] },
+  modelEntries: [],
   // Agent (qualified name) → channel ids it is taking a turn in, across all
   // channels — the sidebar shows activity everywhere, not just the open one.
   working: new Map(),
@@ -26,7 +27,7 @@ const el = (tag, cls, text) => {
  * process started. Edit the tree without restarting and the new board asks the
  * old server for routes it does not have — which it answers with a bare 404.
  */
-const EXPECTS_API = 34;
+const EXPECTS_API = 35;
 
 /** An agent's address on the board. The bare name is unique only per machine. */
 const fqn = (agent) => agent.qualified || `${agent.name}.${agent.machine_name}`;
@@ -146,6 +147,7 @@ async function load() {
   state.settings = data.settings;
   state.defaults = data.defaults || {};
   state.providers = data.providers || { endpoints: {}, listable: [] };
+  state.modelEntries = data.model_entries || [];
   setWorking(data.working);
   state.needsAuth = data.auth;
   renderSidebar();
@@ -182,6 +184,12 @@ function handleEvent(event) {
   switch (event.type) {
     case 'mcp':
       if (!$('#view-mcp').classList.contains('hidden')) loadMcp();
+      break;
+    case 'models':
+      // Entries changed (here or in another window): the pickers read state.
+      load().then(() => {
+        if (!$('#view-models').classList.contains('hidden')) renderModelEntries();
+      }).catch(() => {});
       break;
     case 'jobs':
       if (event.channel_id === state.channelId) {
@@ -1373,6 +1381,7 @@ async function openAgentConfig(agent) {
   // the key in its .env — the board never sees the key. Unsaved provider and
   // endpoint edits are passed along, so the list follows the form.
   const modelField = form.elements.model;
+  let reloadModels = () => {};
   if (modelField) {
     const listId = `agent-models-${agent.id}`;
     const options = el('datalist');
@@ -1405,7 +1414,8 @@ async function openAgentConfig(agent) {
     const soon = () => { clearTimeout(timer); timer = setTimeout(loadModels, 400); };
     form.elements.provider?.addEventListener('change', soon);
     form.elements['endpoint.url']?.addEventListener('change', soon);
-    loadModels();
+    reloadModels = loadModels;
+    if (!agent.model_id) loadModels();       // an entry has its model already
   }
 
   // API key. It lives in the agent's .env, not agent.yaml, so it sits outside
@@ -1433,6 +1443,52 @@ async function openAgentConfig(agent) {
   // Shown at the top, not under the tabs: below the Properties list it sat
   // past the fold of a scrolling dialog, where nobody found it.
   prefixNote.after(keyBox);
+
+  // Model entry (AC-UI-MODELS-3). An agent on an entry gets provider, model,
+  // endpoint, call settings and key from it, so those fields are read-only
+  // here and show the entry's values; editing the entry updates the agent.
+  const MANAGED = ['provider', 'model', 'endpoint.url', 'temperature', 'max_tokens',
+                   'request_timeout'];
+  const entryBox = el('div', 'form');
+  const entryLabel = el('label');
+  const entrySelect = el('select');
+  state.modelEntries.forEach((entry) => entrySelect.append(
+    new Option(entryOptionText(entry), String(entry.id))));
+  entrySelect.append(new Option('Custom — this agent\'s own provider, endpoint and model', ''));
+  entrySelect.value = agent.model_id ? String(agent.model_id) : '';
+  const entryNote = el('small');
+  const applyEntry = () => {
+    const chosen = state.modelEntries.find((e) => String(e.id) === entrySelect.value);
+    const options = chosen?.options || {};
+    const fromEntry = chosen && {
+      provider: chosen.provider, model: chosen.model, 'endpoint.url': chosen.endpoint || '',
+      temperature: options.temperature ?? '', max_tokens: options.max_tokens ?? '',
+      request_timeout: options.request_timeout ?? '',
+    };
+    // Hidden, not just greyed out: the entry is the whole answer. Disabled
+    // too, so the form does not send them (the server writes the entry's).
+    MANAGED.forEach((key) => {
+      const field = form.elements[key];
+      if (!field) return;
+      field.disabled = Boolean(chosen);
+      if (chosen) field.value = fromEntry[key];
+      field.closest('label')?.classList.toggle('by-entry', Boolean(chosen));
+    });
+    keyBox.classList.toggle('hidden', Boolean(chosen));
+    entryNote.textContent = chosen ? entrySummary(chosen)
+      : state.modelEntries.length
+        ? 'This agent has its own provider, endpoint, model and key, set under Properties.'
+        : 'No model entries yet. Add one on the Models tab to pick it here; until then ' +
+          'this agent\'s own provider, endpoint and model are set under Properties.';
+  };
+  entrySelect.onchange = () => {
+    applyEntry();
+    if (!entrySelect.value) reloadModels();
+  };
+  entryLabel.append(document.createTextNode('Model'), entrySelect, entryNote);
+  entryBox.append(entryLabel);
+  prefixNote.after(entryBox);
+  applyEntry();
 
   // Host interface and published address. Neither is in agent.yaml: HOST is
   // in the supervisord program and the URL is baked into run_server.py, so
@@ -1531,7 +1587,8 @@ async function openAgentConfig(agent) {
     // Whichever editor you were last in wins, so the two cannot fight.
     if (activeTab() === 'Raw YAML') payload.yaml = rawBox.value;
     else payload.properties = values(form);
-    if (keyField.value.trim()) payload.api_key = keyField.value.trim();
+    if (keyField.value.trim() && !entrySelect.value) payload.api_key = keyField.value.trim();
+    payload.model_id = entrySelect.value ? Number(entrySelect.value) : null;
     const network = networkChange();
     if (network) payload.network = network;
 
@@ -2268,14 +2325,348 @@ async function renderAgentMcp(agent, pane) {
   });
 }
 
+/* ── models ───────────────────────────────────────────────────────── */
+
+/*
+ * Model entries (AC-UI-MODELS-*): an endpoint set up once, chosen by agents in
+ * their settings. The board writes the entry into each agent using it and
+ * restarts it; keys are kept encrypted and never come back to this page.
+ */
+async function loadModelEntries() {
+  try {
+    const data = await api('/api/model-entries');
+    state.modelEntries = data.entries || [];
+    renderModelEntries();
+  } catch (error) { toast(`Models: ${error.message}`, true); }
+}
+
+function renderModelEntries() {
+  const table = $('#models-table');
+  table.innerHTML = '';
+  table.append(headRow(['Name', 'Provider', 'Model', 'Endpoint', 'Settings', 'API key',
+                        'Used by', '']));
+  if (!state.modelEntries.length) {
+    table.append(emptyRow(8, 'No model entries yet. Add one, or import the models your ' +
+                             'agents already use — then pick it in an agent\'s ⚙ Settings.'));
+    return;
+  }
+  state.modelEntries.forEach((entry) => {
+    const row = el('tr');
+    row.append(cell(entry.name, 'mono'), cell(entry.provider), cell(entry.model, 'mono'),
+               cell(entry.endpoint || 'provider default', entry.endpoint ? 'mono' : 'dim'));
+    const o = entry.options || {};
+    const bits = [];
+    if (o.temperature != null) bits.push(`temperature ${o.temperature}`);
+    if (o.max_tokens != null) bits.push(`max ${o.max_tokens} tokens`);
+    if (o.request_timeout != null) bits.push(`timeout ${o.request_timeout}s`);
+    row.append(cell(bits.join(' · ') || 'defaults', bits.length ? '' : 'dim'));
+    row.append(cell(entry.has_key ? 'set (encrypted)'
+      : entry.provider === 'vllm' ? 'none' : 'not set — agents keep their own',
+      entry.has_key ? '' : 'dim'));
+
+    const used = el('td');
+    if (!entry.agents.length) used.append(el('span', 'dim', 'no agents'));
+    entry.agents.forEach((id) => {
+      const agent = state.agents.find((a) => a.id === id);
+      if (agent) used.append(tint(el('div', 'mono agent-name', fqn(agent)), agent));
+    });
+    row.append(used);
+
+    const actions = el('td');
+    const tryBtn = el('button', 'btn small', 'Test');
+    tryBtn.title = 'Chat with this model, from this board';
+    tryBtn.onclick = () => openModelChat(entry);
+    const editBtn = el('button', 'btn small', 'Edit');
+    editBtn.onclick = () => openModelEditor(entry);
+    const remove = el('button', 'btn small danger', 'Delete');
+    remove.disabled = entry.agents.length > 0;
+    remove.title = entry.agents.length
+      ? 'Agents use this entry — move them to another one in their ⚙ Settings first' : '';
+    remove.onclick = async () => {
+      if (!confirm(`Delete the model entry '${entry.name}'? Its stored key is deleted too.`)) return;
+      try {
+        await api(`/api/model-entries/${entry.id}`, { method: 'DELETE' });
+        toast(`Deleted ${entry.name}`);
+        loadModelEntries();
+      } catch (error) { toast(error.message, true); }
+    };
+    actions.append(tryBtn, editBtn, remove);
+    row.append(actions);
+    table.append(row);
+  });
+}
+
+const LAST_ENTRY_KEY = 'agent-board.last-model-entry';
+
+function entryOptionText(entry) {
+  return `${entry.name} — ${entry.provider} · ${entry.model}`;
+}
+
+// One line on what an entry gives an agent, under a Model picker.
+function entrySummary(entry) {
+  const where = entry.endpoint || `${entry.provider}'s own API`;
+  const key = entry.has_key ? 'its key'
+    : entry.provider === 'vllm' ? 'no key' : 'no key stored (the agent\'s own .env is kept)';
+  return `From the Models tab: ${entry.model} at ${where}, with ${key}. ` +
+    'Edit the entry there to change every agent using it.';
+}
+
+// AC-MODELS-9 / AC-UI-MODELS-5: a test conversation with a model entry, sent
+// by the board. `source()` gives the entry's values at the time of each send,
+// so in the editor it uses what is typed, saved or not.
+function modelChat(source) {
+  const wrap = el('div', 'model-chat');
+  const head = el('div', 'model-chat-head');
+  const title = el('span', 'mono dim');
+  const reset = el('button', 'btn small', 'New conversation');
+  reset.type = 'button';
+  head.append(title, reset);
+  const log = el('div', 'model-chat-log');
+  const compose = el('div', 'model-chat-compose');
+  const input = el('textarea');
+  input.rows = 2;
+  input.placeholder = 'Message the model — Enter sends, Shift+Enter for a new line';
+  const send = el('button', 'btn primary', 'Send');
+  send.type = 'button';
+  compose.append(input, send);
+  wrap.append(head, log, compose);
+
+  let history = [];
+  const describe = () => {
+    const v = source();
+    title.textContent = `${v.provider} · ${v.model || '(no model)'}` +
+      (v.endpoint ? ` · ${v.endpoint}` : '');
+  };
+  const empty = () => {
+    log.innerHTML = '';
+    log.append(el('div', 'dim model-chat-empty',
+      'Send a message to check the model answers. Nothing here reaches any agent; ' +
+      'each message re-sends the whole conversation, so it costs tokens.'));
+  };
+  const bubble = (role, text, meta, bad) => {
+    log.querySelector('.model-chat-empty')?.remove();
+    const item = el('div', `model-chat-msg ${role}${bad ? ' bad' : ''}`);
+    const body = el('div', 'model-chat-text');
+    if (role === 'assistant' && !bad) body.append(renderBody(text));
+    else body.textContent = text;
+    item.append(body);
+    if (meta) item.append(el('small', 'dim', meta));
+    log.append(item);
+    log.scrollTop = log.scrollHeight;
+    return item;
+  };
+  const metaOf = (result) => {
+    const bits = [];
+    const secs = (ms) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`);
+    if (result.ttft_ms != null) bits.push(`TTFT ${secs(result.ttft_ms)}`);
+    if (result.tokens_per_s != null) {
+      bits.push(`${result.tokens_estimated ? '≈' : ''}${result.tokens_per_s} tok/s`);
+    }
+    if (result.elapsed_ms != null) bits.push(`total ${secs(result.elapsed_ms)}`);
+    if (result.tokens_in != null || result.tokens_out != null) {
+      bits.push(`${result.tokens_in ?? '?'} in / ${result.tokens_estimated ? '≈' : ''}` +
+                `${result.tokens_out ?? '?'} out tokens`);
+    }
+    return bits.join(' · ');
+  };
+
+  const go = async () => {
+    const text = input.value.trim();
+    if (!text || send.disabled) return;
+    const values = source();
+    describe();
+    const asked = [...history, { role: 'user', content: text }];
+    const mine = bubble('user', text);
+    input.value = '';
+    send.disabled = true;
+    send.innerHTML = '<span class="spin">↻</span>';
+    const waiting = bubble('assistant pending', '…');
+    try {
+      const result = await api('/api/model-entries/infer', {
+        method: 'POST', body: JSON.stringify({ ...values, messages: asked }),
+      });
+      waiting.remove();
+      if (result.ok && result.reply) {
+        history = [...asked, { role: 'assistant', content: result.reply }];
+        bubble('assistant', result.reply, metaOf(result));
+      } else {
+        throw new Error([result.error || 'no reply', metaOf(result)].filter(Boolean).join(' — '));
+      }
+    } catch (error) {
+      waiting.remove();
+      // Not part of the conversation: the text goes back in the box to retry.
+      mine.classList.add('failed');
+      bubble('assistant', `✗ ${error.message}`, '', true);
+      if (!input.value) input.value = text;
+    } finally {
+      send.disabled = false;
+      send.textContent = 'Send';
+      input.focus();
+    }
+  };
+  send.onclick = go;
+  input.onkeydown = (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      go();
+    }
+  };
+  reset.onclick = () => { history = []; empty(); input.focus(); };
+  describe();
+  empty();
+  wrap.refresh = describe;
+  wrap.focusInput = () => input.focus();
+  return wrap;
+}
+
+function openModelChat(entry) {
+  const chat = modelChat(() => ({
+    id: entry.id, provider: entry.provider, model: entry.model,
+    endpoint: entry.endpoint || '', options: entry.options || {},
+  }));
+  openModal(`Test ${entry.name}`, chat);
+  chat.focusInput();
+}
+
+function openModelEditor(entry = null) {
+  const form = formFrom('tpl-model-form');
+  const f = form.elements;
+  const options = entry?.options || {};
+  f.name.value = entry?.name || '';
+  f.provider.value = entry?.provider || 'openai';
+  f.model.value = entry?.model || '';
+  f.endpoint.value = entry?.endpoint || '';
+  f.temperature.value = options.temperature ?? '';
+  f.max_tokens.value = options.max_tokens ?? '';
+  f.request_timeout.value = options.request_timeout ?? '';
+  f.api_key.placeholder = entry?.has_key ? 'set — leave empty to keep it' : 'not set';
+  form.querySelector('.clear-key-row').classList.toggle('hidden', !entry?.has_key);
+
+  const list = form.querySelector('datalist');
+  list.id = `model-entry-ids-${entry?.id || 'new'}`;
+  f.model.setAttribute('list', list.id);
+  const note = form.querySelector('.model-test-note');
+  const hint = () => {
+    f.endpoint.placeholder = {
+      vllm: 'required — http://host:8000/v1', openai: 'https://api.openai.com/v1 (default)',
+      google: "empty: Google's own API", anthropic: "empty: Anthropic's own API",
+    }[f.provider.value] || '';
+    f.api_key.placeholder = entry?.has_key ? 'set — leave empty to keep it'
+      : f.provider.value === 'vllm' ? 'only if the server was started with --api-key' : 'not set';
+  };
+  f.provider.onchange = hint;
+  hint();
+
+  const payloadOf = () => ({
+    name: f.name.value.trim(), provider: f.provider.value, model: f.model.value.trim(),
+    endpoint: f.endpoint.value.trim(), api_key: f.api_key.value.trim(),
+    clear_key: f.clear_key.checked,
+    options: { temperature: f.temperature.value, max_tokens: f.max_tokens.value,
+               request_timeout: f.request_timeout.value },
+  });
+
+  form.querySelector('.test-model').onclick = async (event) => {
+    event.preventDefault();
+    note.className = 'note model-test-note';
+    note.textContent = 'Asking the endpoint, from this board…';
+    const payload = payloadOf();
+    try {
+      const result = await api('/api/model-entries/test', {
+        method: 'POST', body: JSON.stringify({ ...payload, id: entry?.id }),
+      });
+      list.innerHTML = '';
+      (result.models || []).forEach((id) => list.append(new Option(id, id)));
+      if (!result.ok) {
+        note.textContent = `✗ ${result.error}`;
+        note.classList.add('warn-text');
+        return;
+      }
+      const which = payload.model
+        ? (result.found ? ` — ${payload.model} is one of them`
+                        : ` — ${payload.model} is not in its list`)
+        : ' — pick one in the Model field';
+      note.textContent = `✓ ${result.models.length} model(s) at ${result.endpoint}${which}`;
+      if (payload.model && !result.found) note.classList.add('warn-text');
+    } catch (error) {
+      note.textContent = `✗ ${error.message}`;
+      note.classList.add('warn-text');
+    }
+  };
+
+  const chatSlot = form.querySelector('.model-infer-result');
+  let chat = null;
+  form.querySelector('.infer-model').onclick = (event) => {
+    const open = chatSlot.classList.toggle('hidden') === false;
+    event.currentTarget.textContent = open ? 'Hide test' : 'Test inference';
+    if (!open) return;
+    if (!chat) {
+      chat = modelChat(() => ({ ...payloadOf(), id: entry?.id }));
+      chatSlot.append(chat);
+    }
+    chat.refresh();
+    chat.focusInput();
+  };
+
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const payload = payloadOf();
+    const users = (entry?.agents || [])
+      .map((id) => state.agents.find((a) => a.id === id)).filter(Boolean).map(fqn);
+    if (users.length && !confirm(`Save '${payload.name}'?\n\nAgents using it are updated, ` +
+        `and restarted if their settings change: ${users.join(', ')}`)) return;
+    const button = form.querySelector('button[type=submit]');
+    button.disabled = true;
+    button.innerHTML = '<span class="spin">↻</span> saving…';
+    try {
+      const result = entry
+        ? await api(`/api/model-entries/${entry.id}`, { method: 'PUT', body: JSON.stringify(payload) })
+        : await api('/api/model-entries', { method: 'POST', body: JSON.stringify(payload) });
+      closeModal();
+      const synced = result.synced || [];
+      const failed = synced.filter((s) => !s.ok);
+      const restarted = synced.filter((s) => s.ok && s.changed).map((s) => s.agent);
+      toast(failed.length
+        ? `Saved ${result.entry.name}, but:\n${failed.map((s) => `${s.agent}: ${s.error}`).join('\n')}`
+        : `Saved ${result.entry.name}${restarted.length ? ` — restarted ${restarted.join(', ')}` : ''}`,
+        failed.length > 0, failed.length > 0);
+      loadModelEntries();
+      load();
+    } catch (error) {
+      toast(error.message, true);
+      button.disabled = false;
+      button.textContent = 'Save';
+    }
+  };
+  openModal(entry ? `Model · ${entry.name}` : 'Add model', form);
+}
+
+$('#new-model').onclick = () => openModelEditor();
+$('#import-models').onclick = async () => {
+  if (!confirm('Create model entries from the models your agents use now, and link those ' +
+               'agents to them?\n\nNothing on the agents changes and nobody restarts. Their ' +
+               'keys stay in their own .env — add a key to an entry later to manage it here.')) return;
+  try {
+    const result = await api('/api/model-entries/import', { method: 'POST' });
+    const lines = [];
+    if (result.created.length) lines.push(`created ${result.created.join(', ')}`);
+    if (result.linked.length) lines.push(`linked ${result.linked.map((l) => `${l.agent} → ${l.entry}`).join(', ')}`);
+    if (result.skipped.length) lines.push(`skipped ${result.skipped.join(', ')} (no provider and model found)`);
+    toast(lines.length ? `Import: ${lines.join('; ')}` : 'Nothing to import — every agent is on an entry.',
+          false, lines.length > 0);
+    loadModelEntries();
+    load();
+  } catch (error) { toast(error.message, true); }
+};
+
 function showView(name) {
   document.querySelectorAll('.view-tab').forEach((t) =>
     t.classList.toggle('active', t.dataset.view === name));
-  ['board', 'agents', 'machines', 'mcp', 'logs', 'settings'].forEach((view) =>
+  ['board', 'agents', 'machines', 'models', 'mcp', 'logs', 'settings'].forEach((view) =>
     $(`#view-${view}`).classList.toggle('hidden', view !== name));
   // The MCP tab shows each attached agent's connection state from the same poll.
   if (name === 'agents' || name === 'mcp') startServerPolling(); else stopServerPolling();
   if (name === 'mcp') loadMcp();
+  if (name === 'models') loadModelEntries();
   if (name === 'machines') refreshMachines();
   if (name === 'logs') logsView.start(); else logsView.stop();
 }
@@ -2854,6 +3245,34 @@ $('#new-agent').onclick = () => {
   fillHosts();
   if (!(machineFor()?.interfaces || []).length) rescanHosts();
 
+  // The model is picked from the Models tab (AC-UI-MODELS-4): an entry
+  // supplies provider, model, endpoint and key, so those fields only show for
+  // Custom. The last entry picked is offered first next time.
+  const entryPick = form.elements.model_id;
+  const entryNote = form.querySelector('#model-entry-note');
+  const customOption = entryPick.options[0];         // entries first, Custom last
+  state.modelEntries.forEach((entry) => entryPick.insertBefore(
+    new Option(entryOptionText(entry), String(entry.id)), customOption));
+  entryPick.append(customOption);
+  if (state.modelEntries.length) {
+    let last = '';
+    try { last = localStorage.getItem(LAST_ENTRY_KEY) || ''; } catch { /* private window */ }
+    entryPick.value = state.modelEntries.some((e) => String(e.id) === last)
+      ? last : String(state.modelEntries[0].id);
+  }
+  const onEntry = () => {
+    const chosen = state.modelEntries.find((e) => String(e.id) === entryPick.value);
+    form.querySelectorAll('.own-model').forEach(
+      (label) => label.classList.toggle('hidden', Boolean(chosen)));
+    entryNote.textContent = chosen ? entrySummary(chosen)
+      : state.modelEntries.length
+        ? 'This agent gets its own provider, endpoint, model and key, set below.'
+        : 'No model entries yet. Add one on the Models tab to pick it here, or set this ' +
+          'agent\'s own provider, endpoint and model below.';
+    if (!chosen) loadModels();      // onEntry runs only once loadModels exists
+  };
+  entryPick.onchange = onEntry;
+
   form.elements.framework.value = state.settings.default_framework;
   form.elements.provider.value = state.settings.default_provider;
   form.elements.model.value = state.settings.default_model;
@@ -2867,6 +3286,7 @@ $('#new-agent').onclick = () => {
   let modelsTimer = null;
   let modelsAsked = 0;
   const fetchModels = async () => {
+    if (entryPick.value) return;             // an entry has its model already
     const provider = form.elements.provider.value;
     modelList.innerHTML = '';
     if (!state.providers.listable.includes(provider)) {
@@ -2911,6 +3331,7 @@ $('#new-agent').onclick = () => {
   form.elements.endpoint.onchange = loadModels;
   form.elements.api_key.onchange = loadModels;
   applyProvider();
+  onEntry();
   form.elements.tools.value = '';
   form.elements.sdk_source.value = state.settings.default_sdk_source || 'local';
   form.elements.approval.checked = Boolean(state.settings.default_approval);
@@ -2942,6 +3363,13 @@ $('#new-agent').onclick = () => {
       }
     }
     delete payload.bind_host_custom;
+    if (payload.model_id) {
+      try { localStorage.setItem(LAST_ENTRY_KEY, payload.model_id); } catch { /* ignore */ }
+      payload.model_id = Number(payload.model_id);
+      delete payload.api_key;                 // the entry's key is used
+    } else {
+      delete payload.model_id;
+    }
 
     const button = form.querySelector('button[type=submit]');
     button.disabled = true;

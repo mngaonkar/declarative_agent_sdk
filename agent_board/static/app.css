@@ -535,3 +535,39 @@ td.agent-name.tinted { font-weight: 600; }
 .job .btns { display: flex; gap: 6px; align-items: center; }
 .job-toggle { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 #toast.sticky { cursor: pointer; user-select: text; white-space: pre-wrap; max-width: min(720px, 92vw); }
+
+/* Model entry: test conversation (AC-MODELS-9, AC-UI-MODELS-5) */
+.model-infer-result { margin: 8px 0; }
+.model-chat {
+  display: flex; flex-direction: column; gap: 8px;
+  width: min(720px, calc(100vw - 64px)); max-width: 100%;
+}
+.model-chat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.model-chat-head .mono { overflow-wrap: anywhere; font-size: 12px; }
+.model-chat-log {
+  display: flex; flex-direction: column; gap: 8px;
+  min-height: 180px; max-height: 50vh; overflow-y: auto; padding: 10px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-3);
+}
+.model-chat-empty { margin: auto; text-align: center; max-width: 46ch; }
+.model-chat-msg {
+  max-width: 85%; padding: 6px 10px; border-radius: var(--radius);
+  display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere;
+}
+.model-chat-msg.user { align-self: flex-end; background: var(--bg-2); border: 1px solid var(--accent); }
+.model-chat-msg.user .model-chat-text { white-space: pre-wrap; }
+.model-chat-msg.user.failed { opacity: .55; border-style: dashed; }
+.model-chat-msg.assistant { align-self: flex-start; background: var(--bg-2); border: 1px solid var(--line); }
+.model-chat-msg.assistant.pending { color: var(--dim); }
+.model-chat-msg.bad { border-color: var(--warn); color: var(--warn); white-space: pre-wrap; }
+.model-chat-text > :first-child { margin-top: 0; }
+.model-chat-text > :last-child { margin-bottom: 0; }
+.model-chat-compose { display: flex; gap: 8px; align-items: flex-end; }
+.model-chat-compose textarea {
+  flex: 1; resize: vertical; min-height: 40px; font: inherit;
+  background: var(--bg); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 6px 8px;
+}
+
+/* An agent on a model entry: the entry's fields are not shown (AC-UI-MODELS-3). */
+.form label.by-entry { display: none !important; }
