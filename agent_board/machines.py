@@ -459,6 +459,11 @@ class MachineDriver:
                 "(https://astral.sh/uv), or create the agent from git instead"
             )
         _clear_setuptools_staging(root)
+        # Which commit (and which uncommitted changes) this wheel carries, so
+        # the Agents page can say what each agent runs: the version alone is
+        # pinned and the same for every build.
+        from declarative_agent_sdk.core.build_info import stamp
+        stamp_file = stamp(root)
         try:
             proc = subprocess.run(
                 [tool, "build", "--wheel", "--out-dir", str(out), str(root)],
@@ -470,6 +475,8 @@ class MachineDriver:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise MachineError(f"could not build a wheel: {exc}") from exc
+        finally:
+            stamp_file.unlink(missing_ok=True)
         if proc.returncode != 0:
             raise MachineError("wheel build failed", stderr=proc.stderr)
 

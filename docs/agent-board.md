@@ -240,6 +240,17 @@ Exact counts would need the agent to tokenise its whole history on every poll,
 and the question being asked — *is this context big?* — does not need that
 precision.
 
+**Version, per agent.** The **Version** column shows which SDK build each
+agent runs, as `0.9.3 · c7366f7 +changes 1a2b3c4d`: the version, the commit it
+was built from, and, when it was built from a working tree with uncommitted
+edits, a fingerprint of those edits. The version alone is not enough: it is
+pinned in pyproject, so every build says `0.9.3`. Under it, **same as board**
+or **differs from board** compares the agent with the code the board itself
+runs; hover for the full commit, branch, build time and install source. An
+agent installed before agents reported this shows **older SDK** — Reinstall
+it. The agent sends this with its `/context` report, so it needs no extra
+request.
+
 **Throughput, per model server.** Under the table, one card per distinct
 endpoint, read from llama.cpp's `/props`, `/metrics` and `/slots`:
 
@@ -567,16 +578,40 @@ board keeps checking in the background (every minute, for up to a day, both in
 Settings) and posts the result in the channel when it arrives, after a line
 "↳ @agent finished job #N".
 
-The channel's **Jobs** button ("Jobs · 2 running") lists its jobs: state, how
-long, what was asked, the agent's last progress line. **Check now** asks the
-agent immediately; **Cancel** asks it to stop (it stops at its next step — a
+The channel's **Jobs** button ("Jobs · 2 running") lists its running jobs:
+state, a running clock, what was asked, and a **now** line with what the agent
+is doing — the tool and its command, file or URL ("Running tool: run_shell —
+make test"), or "Waiting for the model (call 3)" — and for how long. The window
+updates as each step changes. A job in the background is checked less often
+(every minute by default), so its **now** line can lag; **Check now** asks the
+agent immediately. **Cancel** asks it to stop (it stops at its next step — a
 model call already under way finishes first).
+
+Lean agents report these steps; adk and deepagent agents report less. Agents
+need the current SDK (reinstall or update them) for the command preview.
 
 - A job whose agent restarted is **lost** (agents keep tasks in memory); ask
   again.
 - **Stop** in the channel stops following its jobs (they show as *stopped*);
   it does not cancel them on the agent.
 - If the board restarts, it picks up the open jobs and keeps following them.
+
+## Model thinking
+
+Tick **Show thinking** in a channel's header to see the models' reasoning,
+where they share it: a dimmed "💭 thinking —" line before the agent's answer,
+which opens to the full text. It is a view setting for your browser; untick it
+to hide them again.
+
+Reasoning is only shown. It is never sent back to any model: not in the
+agent's own history, and not in the channel lines the board adds to a
+message. A name mentioned in it does not reach that agent.
+
+Which models share it: lean agents on vLLM or other servers with a reasoning
+parser (Qwen3, DeepSeek-R1, gpt-oss…), models that write `<think>` blocks, and
+Gemini through its OpenAI-compatible endpoint. OpenAI's API does not return
+its models' reasoning, so their agents show none. adk and deepagent agents do
+not send it yet.
 
 ## Tool approvals
 

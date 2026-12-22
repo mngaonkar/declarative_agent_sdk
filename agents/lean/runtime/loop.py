@@ -45,6 +45,13 @@ _THINK_ALT_RE = re.compile(
     r"<thinking>(.*?)</thinking>",
     re.IGNORECASE | re.DOTALL,
 )
+# Gemini's OpenAI-compatible API, asked to include its thoughts.
+_THOUGHT_RE = re.compile(
+    r"<thought>(.*?)</thought>",
+    re.IGNORECASE | re.DOTALL,
+)
+# A chat template that opens the block itself leaves only the closing tag.
+_THINK_CLOSE_ONLY_RE = re.compile(r"^(.*?)</think>", re.IGNORECASE | re.DOTALL)
 
 _PHASE_LABELS = {
     "plan": "Planning",
@@ -153,7 +160,7 @@ class PendingApproval:
 class LoopEvent:
     """Internal loop event before mapping to AgentEvent."""
 
-    kind: str  # status | tool_approval | final | error
+    kind: str  # status | thinking | tool_approval | final | error
     text: str = ""
     tool_call_id: str = ""
     tool_name: str = ""
@@ -198,6 +205,39 @@ def _repair_tool_calls(tool_calls: List[Dict[str, Any]]) -> int:
     return broken
 
 
+
+# What a progress line shows of a call: the argument that says what it does.
+_PREVIEW_KEYS = ("command", "cmd", "script", "code", "query", "url", "path",
+                 "name", "file", "target", "agent")
+PREVIEW_CHARS = 160
+
+
+def _call_preview(args: Dict[str, Any], limit: int = PREVIEW_CHARS) -> str:
+    """
+    One line naming what a tool call works on — the command it runs, the file
+    or URL it touches — so "Running tool" says which step this is. Values the
+    model wrote are shown, never content (file bodies are not preview keys).
+    """
+    if not isinstance(args, dict):
+        return ""
+    value = next((args[k] for k in _PREVIEW_KEYS
+                  if isinstance(args.get(k), (str, int, float)) and str(args[k]).strip()),
+                 None)
+    if value is None:
+        value = next((v for v in args.values()
+                      if isinstance(v, str) and v.strip() and len(v) <= 400), None)
+    if value is None:
+        return ""
+    text = str(value)
+    extra = args.get("args")
+    if isinstance(extra, list) and extra:
+        text += " " + " ".join(str(a) for a in extra)
+    elif isinstance(extra, str) and extra.strip():
+        text += " " + extra
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _unreadable_chars(call: Dict[str, Any]) -> Optional[int]:
     """For a call _repair_tool_calls marked broken, how long it was; else None."""
     raw = (call.get("function") or {}).get("arguments")
@@ -236,6 +276,7 @@ class _TurnState:
     asked_for_an_answer: bool = False
     tools_called: List[str] = field(default_factory=list)
     malformed_recoveries: int = 0
+    model_calls: int = 0
     # Which run of the session this is (see LeanLoop._stale). A newer message
     # supersedes the turn: it then stops writing to the shared history.
     session_id: str = ""
@@ -660,6 +701,11 @@ class LeanLoop:
             # `messages` holds the same dicts as `history`, so this reaches both.
             self._elide_old_payloads(history)
 
+            # Progress for whoever is watching (the board's Jobs window): the
+            # model call is often the longest part of a step.
+            turn.model_calls += 1
+            yield LoopEvent(kind="status",
+                            text=f"Waiting for the model (call {turn.model_calls})")
             try:
                 message = self.client.chat(messages, tools=self.tools.schemas())
             except MalformedToolCall as exc:
@@ -693,41 +739,34 @@ class LeanLoop:
             _repair_tool_calls(tool_calls)
             content = _content_to_text(message.get("content"))
             think_text, without_think = _extract_think_blocks(content)
+            think_text = _join_thinking(_reasoning_field(message), think_text)
             visible, decision, phase = _parse_control_tags(without_think)
 
+            # The model's reasoning is shown (a "thinking" event) but never
+            # kept: the history holds what it said, not how it got there.
+            # Re-sending old reasoning costs tokens on every later call, and
+            # reasoning models are trained to see their answers without it.
             assistant_msg: Dict[str, Any] = {
                 "role": "assistant",
-                "content": content,
+                "content": without_think,
             }
             if tool_calls:
                 assistant_msg["tool_calls"] = tool_calls
             messages.append(assistant_msg)
             history.append(assistant_msg)
 
-            # Surface model deliberation (think blocks + plan/reason text) before tools
-            if tool_calls:
-                if think_text:
-                    yield LoopEvent(
-                        kind="status",
-                        text=_compose_thinking(think_text, visible, phase),
-                    )
-                elif visible:
-                    yield LoopEvent(
-                        kind="status",
-                        text=_compose_thinking("", visible, phase),
-                    )
+            if think_text:
+                yield LoopEvent(kind="thinking", text=think_text)
+
+            # What it says alongside tool calls (a plan, a reason) is status.
+            if tool_calls and visible:
+                yield LoopEvent(
+                    kind="status",
+                    text=_compose_thinking("", visible, phase),
+                )
 
             # ── No tools this round: task is completed or model is asking/answering user ────
             if not tool_calls:
-                if think_text:
-                    yield LoopEvent(
-                        kind="status",
-                        text=_compose_thinking(
-                            think_text,
-                            visible if decision == "continue" else "",
-                            phase,
-                        ),
-                    )
 
                 # Continue if model requested continue or produced an initial plan without tools/decisions
                 should_continue = (
@@ -742,8 +781,9 @@ class LeanLoop:
                 )
 
                 if should_continue:
-                    if visible and not think_text:
-                        yield LoopEvent(kind="status", text=visible)
+                    if visible:
+                        yield LoopEvent(kind="status",
+                                        text=_compose_thinking("", visible, phase))
                     turn.no_tool_continues += 1
                     if turn.no_tool_continues < self.max_no_tool_continues:
                         self._inject_system(messages, history, _CONTINUE_NUDGE)
@@ -752,9 +792,9 @@ class LeanLoop:
                 # A turn that ends with only "[[decision:done]]" leaves the
                 # user with nothing — the work happened, and the report of it
                 # did not. Ask once for the answer before giving up on one.
+                # Reasoning alone is not an answer: it is not shown as one.
                 if (
                     not visible
-                    and not think_text
                     and decision != "ask"
                     and phase != "ask"
                     and not turn.asked_for_an_answer
@@ -767,7 +807,7 @@ class LeanLoop:
                 final = visible or (
                     "I need your help to proceed."
                     if decision == "ask" or phase == "ask"
-                    else (think_text or self._silent_finish(turn))
+                    else self._silent_finish(turn)
                 )
                 yield LoopEvent(kind="final", text=final)
                 return
@@ -921,7 +961,9 @@ class LeanLoop:
             return False
 
         if approved:
-            yield LoopEvent(kind="status", text=f"Running tool: {name}")
+            preview = _call_preview(parsed)
+            yield LoopEvent(kind="status",
+                            text=f"Running tool: {name}" + (f" — {preview}" if preview else ""))
             output = self.tools.invoke(name, parsed)
         else:
             output = (
@@ -1237,12 +1279,39 @@ def _extract_think_blocks(content: str) -> Tuple[str, str]:
     if not content:
         return "", ""
     thinks: List[str] = []
-    for pattern in (_THINK_RE, _THINK_ALT_RE):
+    for pattern in (_THINK_RE, _THINK_ALT_RE, _THOUGHT_RE):
         thinks.extend(m.strip() for m in pattern.findall(content) if m and m.strip())
         content = pattern.sub("", content)
+    # "reasoning…</think>answer": the template opened the block, not the model.
+    match = _THINK_CLOSE_ONLY_RE.match(content)
+    if match:
+        if match.group(1).strip():
+            thinks.insert(0, match.group(1).strip())
+        content = content[match.end():]
     think_text = "\n\n".join(thinks).strip()
     rest = re.sub(r"\n{3,}", "\n\n", content).strip()
     return think_text, rest
+
+
+def _reasoning_field(message: Dict[str, Any]) -> str:
+    """
+    Reasoning a server returns beside the answer: vLLM and other
+    OpenAI-compatible servers with a reasoning parser ("reasoning_content",
+    or "reasoning" in newer ones).
+    """
+    for key in ("reasoning_content", "reasoning"):
+        value = message.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _join_thinking(*parts: str) -> str:
+    seen: List[str] = []
+    for part in parts:
+        if part and part not in seen:
+            seen.append(part)
+    return "\n\n".join(seen)
 
 
 def _compose_thinking(

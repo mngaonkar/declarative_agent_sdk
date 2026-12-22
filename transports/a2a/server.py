@@ -13,6 +13,7 @@ from declarative_agent_sdk.core.agent_logging import get_logger
 logger = get_logger(__name__)
 from declarative_agent_sdk.core import shares
 from declarative_agent_sdk.core.base_agent import BaseAgent
+from declarative_agent_sdk.core.build_info import build_info
 from declarative_agent_sdk.transports.a2a.executor import AIAgentExecutor
 from declarative_agent_sdk.transports.a2a.formatters.a2ui_response_formatter import A2UIResponseFormatter
 from declarative_agent_sdk.transports.a2a.formatters.text_response_formatter import TextResponseFormatter
@@ -140,9 +141,12 @@ class AIAgentServer():
         Sizes only — no message content is returned, so this exposes nothing
         the agent card does not already.
         """
+        # Which SDK build this agent runs, for the board's Version column.
+        sdk = build_info()
         report = getattr(self._agent, "context_report", None)
         if report is None:
             return JSONResponse({
+                "sdk": sdk,
                 "supported": False,
                 "agent": self._agent.name,
                 "note": (
@@ -151,11 +155,12 @@ class AIAgentServer():
                 ),
             })
         try:
-            return JSONResponse({"supported": True, **report()})
+            return JSONResponse({"supported": True, **report(), "sdk": sdk})
         except Exception as exc:      # noqa: BLE001 — diagnostics must not 500 silently
             logger.warning(f"/context failed: {exc}")
             return JSONResponse(
-                {"supported": False, "agent": self._agent.name, "error": str(exc)},
+                {"supported": False, "agent": self._agent.name, "error": str(exc),
+                 "sdk": sdk},
                 status_code=500,
             )
 

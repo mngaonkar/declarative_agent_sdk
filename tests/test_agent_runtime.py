@@ -7,6 +7,7 @@ listings — the real thing needs uv downloads and a Mac with its firewall on.
 """
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -141,9 +142,16 @@ class TestOwnUv:
         """No network in tests: the download is attempted, and with no curl or
         wget on PATH it stops with that reason instead of using the old uv."""
         self.fake_uv(tmp_path, "0.7.8")
-        empty = tmp_path / "nobin"
-        empty.mkdir()
-        out, _ = self.run(tmp_path, "uv --help", PATH=f"{empty}:/bin")
+        # Only what ensure_uv needs besides a downloader. Not "/bin": on
+        # merged-/usr Linux (Ubuntu, the CI runner) /bin is /usr/bin and has
+        # curl, so the test downloaded a real uv and the install succeeded.
+        tools = tmp_path / "nobin"
+        tools.mkdir()
+        for name in ("bash", "awk"):
+            found = shutil.which(name)
+            assert found, f"{name} is needed to run this test"
+            (tools / name).symlink_to(found)
+        out, _ = self.run(tmp_path, "uv --help", PATH=str(tools))
         assert out.returncode != 0
         assert "needs curl or wget" in out.stderr
 

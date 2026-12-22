@@ -1,5 +1,6 @@
 """Unit tests for the lean deliberative runtime (no network)."""
 
+import json
 import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -119,7 +120,8 @@ class TestLeanLoop:
         assert any(e.kind == "status" and "plan" in e.text.lower() for e in events)
         assert any(e.kind == "final" and "Hello after" in e.text for e in events)
 
-    def test_think_blocks_and_phase_surface_as_status(self, tmp_path: Path):
+    def test_think_blocks_are_thinking_and_phase_is_status(self, tmp_path: Path):
+        """THINK-1: reasoning is its own event; the plan is status."""
         client = MagicMock()
         client.chat.side_effect = [
             {
@@ -140,14 +142,60 @@ class TestLeanLoop:
         ]
         loop = self._loop(tmp_path, client, approval=False)
         events = list(loop.run("disk?", "think1"))
+        thinking = [e.text for e in events if e.kind == "thinking"]
         status_texts = [e.text for e in events if e.kind == "status"]
-        assert any("Need disk free space" in t for t in status_texts)
-        assert any("[Planning]" in t for t in status_texts)
-        # Terminal <think> is shown; final is user-facing only
-        assert any("Have enough info" in t for t in status_texts)
+        assert thinking == ["Need disk free space first.", "Have enough info."]
+        assert not any("Need disk free space" in t for t in status_texts)
+        assert any(t.startswith("[Planning]") and "Check df" in t for t in status_texts)
         finals = [e for e in events if e.kind == "final"]
         assert finals and "Root is 22%" in finals[0].text
         assert "<think>" not in finals[0].text
+
+    def _sent_history(self, client) -> str:
+        """Everything the model was sent, on every call, as one string."""
+        return json.dumps([call.args[0] for call in client.chat.call_args_list])
+
+    def test_thinking_is_never_sent_back_to_the_model(self, tmp_path: Path):
+        """THINK-1: neither tagged nor separate reasoning stays in the history."""
+        client = MagicMock()
+        client.chat.side_effect = [
+            {"role": "assistant", "content": "<think>SECRET-A</think>Plan: look.\n[[decision:continue]]"},
+            {"role": "assistant", "content": "Done: 42.\n[[decision:done]]",
+             "reasoning_content": "SECRET-B"},
+            {"role": "assistant", "content": "Again 42.\n[[decision:done]]"},
+        ]
+        loop = self._loop(tmp_path, client, approval=False)
+        events = list(loop.run("q1", "nothink")) + list(loop.run("q2", "nothink"))
+        assert [e.text for e in events if e.kind == "thinking"] == ["SECRET-A", "SECRET-B"]
+        sent = self._sent_history(client)
+        assert "SECRET-A" not in sent and "SECRET-B" not in sent
+        assert "Done: 42." in sent                 # the answer itself is kept
+
+    @pytest.mark.parametrize("message, thought, answer", [
+        ({"content": "weighing options</think>Use B."}, "weighing options", "Use B."),
+        ({"content": "<thought>gemini thinks</thought>Use C."}, "gemini thinks", "Use C."),
+        ({"content": "Use D.", "reasoning": "newer vllm field"}, "newer vllm field", "Use D."),
+    ])
+    def test_every_reasoning_shape_is_recognised(self, tmp_path, message, thought, answer):
+        client = MagicMock()
+        client.chat.side_effect = [{"role": "assistant", **message}]
+        loop = self._loop(tmp_path, client, approval=False)
+        events = list(loop.run("q", "shapes"))
+        assert [e.text for e in events if e.kind == "thinking"] == [thought]
+        assert [e.text for e in events if e.kind == "final"] == [answer]
+
+    def test_reasoning_alone_is_not_the_answer(self, tmp_path: Path):
+        """Asked once for the answer; the reasoning is never posted as one."""
+        client = MagicMock()
+        client.chat.side_effect = [
+            {"role": "assistant", "content": "<think>only musing</think>"},
+            {"role": "assistant", "content": "The answer is 7."},
+        ]
+        loop = self._loop(tmp_path, client, approval=False)
+        events = list(loop.run("q", "musing"))
+        finals = [e.text for e in events if e.kind == "final"]
+        assert finals == ["The answer is 7."]
+        assert client.chat.call_count == 2
 
     def test_tool_approval_pause_and_resume(self, tmp_path: Path):
         client = MagicMock()
@@ -1064,3 +1112,44 @@ class TestSilentFinish:
         events = list(self._loop(tmp_path, client).run("go", "s"))
         assert [e for e in events if e.kind == "final"][-1].text.startswith("All set")
         assert client.chat.call_count == 1
+
+
+class TestGeminiThoughts:
+    """THINK-1: Gemini is asked for its thoughts, and not again if it refuses."""
+
+    def _run(self, monkeypatch, base_url, refuse=False):
+        import io
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        sent = []
+
+        class Reply(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake(req, timeout=None):
+            body = json.loads(req.data)
+            sent.append(body)
+            if refuse and "extra_body" in body:
+                raise llm.urllib.error.HTTPError(
+                    "u", 400, "bad", {}, io.BytesIO(b'{"error":"Unknown name \\"extra_body\\""}'))
+            return Reply(json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode())
+
+        monkeypatch.setattr(llm.urllib.request, "urlopen", fake)
+        client = llm.LeanLLMClient(model="gemini-2.5-pro", api_key="k", base_url=base_url)
+        client.chat([{"role": "user", "content": "hi"}])
+        return sent
+
+    def test_gemini_is_asked(self, monkeypatch):
+        sent = self._run(monkeypatch, "https://generativelanguage.googleapis.com/v1beta/openai")
+        assert sent[0]["extra_body"]["google"]["thinking_config"]["include_thoughts"] is True
+
+    def test_others_are_not(self, monkeypatch):
+        assert "extra_body" not in self._run(monkeypatch, "http://gpu:8000/v1")[0]
+
+    def test_a_refusal_drops_it_and_retries(self, monkeypatch):
+        sent = self._run(monkeypatch, "https://generativelanguage.googleapis.com/v1beta/openai",
+                         refuse=True)
+        assert len(sent) == 2 and "extra_body" not in sent[1]

@@ -1870,6 +1870,19 @@ class TestSdkSource:
         ):
             assert expected in names, f"{expected} missing from the wheel"
 
+        # It says which code it is (the Agents page's Version column), and the
+        # stamp is not left behind in the checkout.
+        import json
+        from declarative_agent_sdk.core.build_info import PACKAGE_ROOT, STAMP_FILE, source_info
+
+        stamp = zipfile.ZipFile(wheel).read(f"declarative_agent_sdk/{STAMP_FILE}").decode()
+        build = json.loads(stamp.split("BUILD = ", 1)[1])
+        here = source_info()
+        assert build["source"] == "wheel" and build["built"]
+        assert build["commit"] == here["commit"] and build["dirty"] == here["dirty"]
+        assert build["changes"] == here["changes"]
+        assert not (PACKAGE_ROOT / STAMP_FILE).exists()
+
     def test_the_api_defaults_to_the_working_tree(self, client, plane, monkeypatch):
         """A create with no sdk_source must not silently fall back to git."""
         machine = client.post("/api/machines", json={"name": "here", "is_local": True},

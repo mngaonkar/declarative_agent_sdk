@@ -123,6 +123,7 @@ _TOOL_STATUS_PREFIXES = (
     "Running tool:",
     "Denied tool:",
     "Step failed",
+    "Waiting for the model",
     "Working…",
     "Working...",
 )

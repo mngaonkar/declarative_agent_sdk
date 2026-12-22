@@ -50,12 +50,16 @@ from declarative_agent_sdk.agent_board.machines import (
 from declarative_agent_sdk.agent_board.router import ChannelRouter, EventBus
 from declarative_agent_sdk.agent_board.store import Store, running_from_checkout
 from declarative_agent_sdk.core.board_env import board_env
+from declarative_agent_sdk.core.build_info import build_info
 
 logger = get_logger(__name__)
 
 # When this process loaded its code. Shown by /healthz so a stale server can be
 # recognised by eye as well as by revision.
 _started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+# Read now, not on first request: a board run from a checkout reports the code
+# it loaded, not edits made since.
+_build = build_info()
 
 STATIC_DIR = Path(__file__).parent / "static"
 # The board itself is unauthenticated (it is a shell that asks for the token);
@@ -1031,6 +1035,9 @@ def create_app(cp: "ControlPlane") -> Starlette:
             "contexts": {str(k): v for k, v in contexts.items()},
             # Each agent's MCP servers, keyed by agent id (MCP-BOARD-1).
             "mcp": {str(k): v for k, v in mcps.items()},
+            # What the board runs, so the Version column can mark agents that
+            # run other code. Each agent's own is in its context report.
+            "board": _build,
         })
 
     @guard
@@ -1253,7 +1260,9 @@ def create_app(cp: "ControlPlane") -> Starlette:
         after = int(request.query_params.get("after") or 0)
         limit = min(int(request.query_params.get("limit") or 200), 500)
         return JSONResponse({
-            "messages": store.messages(channel_id, limit=limit, after_id=after),
+            "messages": store.messages(
+                channel_id, limit=limit, after_id=after,
+                thinking=request.query_params.get("thinking") in ("1", "true")),
             "members": store.members(channel_id),
             "halted": store.is_halted(channel_id),
             "auto_approve": store.auto_approve(channel_id),

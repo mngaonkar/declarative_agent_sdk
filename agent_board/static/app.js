@@ -6,6 +6,9 @@ const state = {
   typing: new Set(), approvals: new Map(), lastId: 0, needsAuth: false,
   contexts: {}, mcp: {}, mcpCatalog: [], mcpPresets: [], providers: { endpoints: {}, listable: [] },
   modelEntries: [],
+  showThinking: (() => {
+    try { return localStorage.getItem('agent-board.show-thinking') === '1'; } catch { return false; }
+  })(),
   // Agent (qualified name) → channel ids it is taking a turn in, across all
   // channels — the sidebar shows activity everywhere, not just the open one.
   working: new Map(),
@@ -208,6 +211,8 @@ function handleEvent(event) {
       }
       break;
     case 'message':
+      // An agent's reasoning (THINK-4) only while "Show thinking" is on.
+      if (event.message.sender_kind === 'thinking' && !state.showThinking) break;
       if (event.channel_id === state.channelId) {
         state.messages.push(event.message);
         state.lastId = Math.max(state.lastId, event.message.id);
@@ -340,7 +345,7 @@ async function selectChannel(id) {
   state.channelId = id;
   state.typing.clear();
   state.lastId = 0;
-  const data = await api(`/api/channels/${id}/messages`);
+  const data = await api(`/api/channels/${id}/messages${state.showThinking ? '?thinking=1' : ''}`);
   state.messages = data.messages;
   state.members = data.members;
   state.halted = data.halted;
@@ -359,6 +364,8 @@ function renderBoardHeader() {
   $('#composer').hidden = !channel;
   $('#halt-btn').hidden = !channel;
   $('#jobs-btn').hidden = !channel;
+  $('#show-thinking-wrap').hidden = !channel;
+  $('#show-thinking').checked = state.showThinking;
   refreshJobsCount();
   $('#delete-channel').hidden = !channel;
   $('#clear-channel').hidden = !channel;
@@ -517,7 +524,31 @@ function displaySender(name) {
   return matches.length === 1 ? fqn(matches[0]) : name;
 }
 
+// THINK-4: a model's reasoning, folded under one line, dimmed.
+function appendThinking(message, scroll) {
+  const list = $('#messages');
+  list.querySelector('.empty')?.remove();
+  const row = el('div', 'msg thinking');
+  const who = el('span', 'who', displaySender(message.sender));
+  who.title = message.sender;
+  tint(who, displaySender(message.sender));
+  const fold = el('details', 'text');
+  const lines = String(message.text || '').trim().split('\n');
+  const summary = el('summary', '', `💭 thinking — ${lines[0].slice(0, 120)}` +
+    (lines.length > 1 || lines[0].length > 120 ? '…' : ''));
+  const body = el('div', 'thinking-body');
+  body.textContent = message.text;
+  fold.append(summary, body);
+  row.append(who, fold, el('time', '', fmtTime(message.created)));
+  list.append(row);
+  if (scroll) scrollDown();
+}
+
 function appendMessage(message, scroll = true) {
+  if (message.sender_kind === 'thinking') {
+    appendThinking(message, scroll);
+    return;
+  }
   const list = $('#messages');
   list.querySelector('.empty')?.remove();
   const row = el('div', `msg ${message.sender_kind}`);
@@ -918,19 +949,67 @@ function scrollDown() {
 
 /* ── agents view ────────────────────────────────────────────────────── */
 
+/* Which SDK build an agent runs: "0.9.3 · c7366f7 +changes 1a2b3c4d". The
+   version alone is pinned, so the commit and a fingerprint of uncommitted
+   changes are what tell builds apart. Marked against what the board runs. */
+function buildLabel(build) {
+  let text = build.version || '?';
+  if (build.commit) {
+    text += ` · ${build.commit.slice(0, 7)}`;
+    if (build.dirty) text += ` +changes${build.changes ? ` ${build.changes}` : ''}`;
+  }
+  return text;
+}
+
+function sameBuild(a, b) {
+  return !!(a && b && a.commit && a.commit === b.commit &&
+            !!a.dirty === !!b.dirty && (a.changes || '') === (b.changes || ''));
+}
+
+function versionCell(report) {
+  const td = el('td', 'mono');
+  if (!report) { td.textContent = '…'; return td; }
+  const build = report.sdk;
+  if (!build) {
+    td.append(el('span', 'note', report.reachable === false ? '—' : 'older SDK'));
+    td.title = report.reachable === false
+      ? 'Not reachable, so its version is unknown.'
+      : 'Installed before agents reported their version; Reinstall to update it.';
+    return td;
+  }
+  td.append(el('span', '', buildLabel(build)));
+  const board = state.boardBuild;
+  const lines = [`SDK ${build.version}`];
+  if (build.commit) lines.push(`commit ${build.commit}${build.branch ? ` (${build.branch})` : ''}`);
+  if (build.dirty) lines.push(`with uncommitted changes (fingerprint ${build.changes || '?'})`);
+  if (build.built) lines.push(`built ${build.built}`);
+  lines.push(`installed from ${({ wheel: 'a working-tree wheel', git: 'git',
+                                  source: 'a source checkout' })[build.source] || 'a package'}`);
+  if (board && board.commit) {
+    const same = sameBuild(build, board);
+    td.append(el('div', `note${same ? '' : ' warn-text'}`,
+                 same ? 'same as board' : 'differs from board'));
+    lines.push(`board runs ${buildLabel(board)}`);
+  }
+  td.title = lines.join('\n');
+  return td;
+}
+
 function renderAgents() {
   const table = $('#agents-table');
   table.innerHTML = '';
   table.append(headRow(
-    ['Agent (name.machine)', 'Machine', 'Runtime', 'Context', 'MCP', 'URL', 'State', '']));
+    ['Agent (name.machine)', 'Machine', 'Runtime', 'Version', 'Context', 'MCP', 'URL',
+     'State', '']));
   if (!state.agents.length) {
-    table.append(emptyRow(8, 'No agents. Register a machine, then create one.'));
+    table.append(emptyRow(9, 'No agents. Register a machine, then create one.'));
     return;
   }
   state.agents.forEach((agent) => {
     const row = el('tr');
     row.append(tint(cell(fqn(agent), 'mono agent-name'), agent), cell(agent.machine_name));
     row.append(cell(`${agent.framework} · ${agent.provider} · ${agent.model || '—'}`));
+    row.append(versionCell(state.contexts[String(agent.id)]));
     row.append(contextCell(state.contexts[String(agent.id)]));
     row.append(mcpCell(state.mcp[String(agent.id)]));
     const url = el('td', 'mono');
@@ -1217,6 +1296,7 @@ async function pollServers() {
     serverFailures = 0;
     state.contexts = data.contexts || {};
     state.mcp = data.mcp || {};
+    state.boardBuild = data.board || null;
     renderServers(data.servers || []);
     renderAgents();            // the Context and Status columns come from this poll
     if (!$('#view-mcp').classList.contains('hidden')) renderMcp();   // its status chips too
@@ -2996,6 +3076,18 @@ const jobsPanel = {
     const watch = new MutationObserver(() => {
       if (back.classList.contains('hidden')) { this.open = false; watch.disconnect(); }
     });
+    // Times tick every second; a full re-read every 15 s catches anything a
+    // missed event would leave stale. Both stop when the window closes.
+    clearInterval(this.timer);
+    let ticks = 0;
+    this.timer = setInterval(() => {
+      if (!this.open) { clearInterval(this.timer); return; }
+      if (++ticks % 15 === 0) { this.render(); return; }
+      this.body.querySelectorAll('[data-since]').forEach((node) => {
+        node.textContent = node.dataset.prefix +
+          duration((Date.now() - Number(node.dataset.since)) / 1000);
+      });
+    }, 1000);
     watch.observe(back, { attributes: true, attributeFilter: ['class'] });
     await this.render();
   },
@@ -3026,6 +3118,14 @@ const jobsPanel = {
   },
 };
 
+// "45s", "3m 05s", "2h 10m": a running job's clock, precise enough to see it move.
+function duration(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
+}
+
 function jobRow(job) {
   const row = el('div', 'job');
   const head = el('div', 'job-head');
@@ -3035,16 +3135,36 @@ function jobRow(job) {
   head.append(agent ? tint(el('span', 'agent-name', `@${fqn(agent)}`), agent)
                     : el('span', 'agent-name', `@${job.agent}`));
   head.append(el('span', `tag ${kind}`, label));
+  const open = OPEN_JOB.has(job.state);
   const started = Date.parse(job.started);
   const ended = Date.parse(job.finished || '') || Date.now();
   if (!Number.isNaN(started)) {
-    head.append(el('span', 'note', `${OPEN_JOB.has(job.state) ? 'running' : 'took'} ` +
-      ago((ended - started) / 1000).replace(' ago', '')));
+    const time = el('span', 'note', open ? `running ${duration((ended - started) / 1000)}`
+                                         : `took ${duration((ended - started) / 1000)}`);
+    if (open) { time.dataset.since = String(started); time.dataset.prefix = 'running '; }
+    head.append(time);
   }
   row.append(head);
   if (job.request) row.append(el('div', 'job-request', `“${job.request}”`));
-  if (job.status) row.append(el('div', 'note job-status', job.status));
-  if (OPEN_JOB.has(job.state)) {
+  if (job.status && open) {
+    // What the agent is doing now: its latest progress line (the tool and
+    // command it runs, or the model call it waits on), and for how long.
+    const now = el('div', 'job-now');
+    now.append(el('span', 'job-now-label', 'now'), el('span', 'job-status', job.status));
+    const since = Date.parse(job.updated || '');
+    if (!Number.isNaN(since)) {
+      const age = el('span', 'note', `for ${duration((Date.now() - since) / 1000)}`);
+      age.dataset.since = String(since);
+      age.dataset.prefix = 'for ';
+      age.title = 'Since the board last saw this step change. A background job is ' +
+                  'checked less often; Check now asks at once.';
+      now.append(age);
+    }
+    row.append(now);
+  } else if (job.status) {
+    row.append(el('div', 'note job-status', job.status));
+  }
+  if (open) {
     const actions = el('div', 'btns');
     const check = el('button', 'btn small', 'Check now');
     check.title = 'Ask the agent for this job\'s state now instead of at the next poll';
@@ -3074,6 +3194,16 @@ function jobRow(job) {
 }
 
 $('#jobs-btn').onclick = () => jobsPanel.show();
+
+// THINK-4: a view choice, per browser. The rows are re-read either way, so
+// turning it off frees the window for conversation and on shows past thinking.
+$('#show-thinking').onchange = async (event) => {
+  state.showThinking = event.target.checked;
+  try {
+    localStorage.setItem('agent-board.show-thinking', state.showThinking ? '1' : '0');
+  } catch { /* private window: this page only */ }
+  if (state.channelId) await selectChannel(state.channelId);
+};
 
 $('#halt-btn').onclick = async () => {
   try {

@@ -15,6 +15,10 @@ from a2a.utils.constants import TransportProtocol, PROTOCOL_VERSION_CURRENT
 DEFAULT_INPUT_MODES = ["text/plain", "application/json"]
 DEFAULT_OUTPUT_MODES = ["text/plain", "application/json"]
 
+# A WORKING update whose data part has this key carries the model's reasoning.
+THINKING_KEY = "agent_thinking"
+
+
 def _data_part(data: dict) -> Part:
     return Part(data=ParseDict(data, struct_pb2.Value()))
 
