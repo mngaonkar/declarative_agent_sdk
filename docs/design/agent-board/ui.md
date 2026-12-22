@@ -107,6 +107,32 @@ templates.
   only** is ticked by default (MCP-CAT-14); each result is badged with its
   vendor (✓ GitHub) or as community; with nothing typed it lists every
   official server.
+- AC-UI-MODELS-1: A **Models** tab lists model entries: name, provider,
+  model, endpoint, call settings, whether a key is stored, and the agents on
+  each. Delete is disabled while agents use an entry.
+- AC-UI-MODELS-2: **Add model** / **Edit** open the entry form. **Test** asks
+  the endpoint from the board and fills the Model field's suggestions, saying
+  whether the typed model is served. The key field never shows the stored
+  key; empty keeps it, and "Remove the stored key" drops it. Saving an entry
+  that agents use asks first, naming them, then says which restarted and
+  which failed. **Import from agents** asks first, then lists what it
+  created, linked and skipped.
+- AC-UI-MODELS-3: An agent's Settings has a **Model** picker at the top:
+  the Models tab's entries, then **Custom**. With an entry chosen, provider,
+  model, endpoint, the call settings and the API key are not shown (a line
+  says what the entry supplies) and their model list is not fetched;
+  **Custom** shows them for editing.
+- AC-UI-MODELS-4: The create-agent form has the same picker, set to the
+  entry last used to create an agent (else the first entry) when any exist.
+  Provider, endpoint, model and API key show only for **Custom**.
+- AC-UI-MODELS-5: **Test** on an entry's row opens a conversation with that
+  model (AC-MODELS-9). **Test inference** in the entry editor opens the same
+  conversation inside the editor, using the form's current values, so unsaved
+  edits are kept. Enter sends and Shift+Enter starts a new line. Replies are
+  rendered as Markdown, with TTFT, tok/s, total time and tokens (≈ when
+  estimated). A failed message is shown
+  dimmed with the reason, is left out of the conversation, and its text goes
+  back in the box. **New conversation** clears it.
 - AC-UI-MCP-2: An agent's Settings has an MCP tab (MCP-CAT-12). Its changes
   apply at once and say the agent restarts; warnings from attaching
   (MCP-CAT-8) are shown.

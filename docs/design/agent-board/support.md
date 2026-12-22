@@ -41,6 +41,11 @@ the Settings dialog.
   support listing (`openai`, `vllm`). For OpenAI, models that cannot chat
   (embeddings, audio, images) are filtered out; the list is sorted and
   de-duplicated.
+- AC-CATALOG-3: `list_entry_models` lists a model entry's models (AC-MODELS-6):
+  with an endpoint, the OpenAI-compatible way for every provider; without
+  one, Google through its own `models` listing (`x-goog-api-key`, chat models
+  only) and Anthropic through its own (`x-api-key`, `anthropic-version`).
+  A rejected key or an unreachable endpoint is a result with a reason.
 
 ## `agent_board/metrics.py`
 

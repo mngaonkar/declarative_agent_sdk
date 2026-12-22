@@ -20,6 +20,7 @@ User guide: [../../agent-board.md](../../agent-board.md).
 | `agent_board/router.py` | [router.md](router.md) |
 | `agent_board/server.py` | [server.md](server.md) |
 | `agent_board/config.py`, `catalog.py`, `metrics.py`, `logbook.py` | [support.md](support.md) |
+| `agent_board/model_entries.py`, `vault.py` | [models.md](models.md) |
 | `agent_board/static/*` | [ui.md](ui.md) |
 
 ## How the parts fit

@@ -42,6 +42,8 @@ from declarative_agent_sdk.agent_board import catalog as model_catalog
 from declarative_agent_sdk.agent_board import metrics as model_metrics
 from declarative_agent_sdk.agent_board import logbook
 from declarative_agent_sdk.agent_board import mcp_catalog
+from declarative_agent_sdk.agent_board import model_entries
+from declarative_agent_sdk.agent_board.vault import Vault, VaultError
 from declarative_agent_sdk.agent_board.machines import (
     MachineDriver, MachineError, key_name_for,
 )
@@ -180,6 +182,8 @@ class ControlPlane:
         # Beside the database: ~/.agent-board/logs/control.log by default.
         self.logbook = logbook.install(str(Path(self.store.path).parent / "logs"))
         self.driver = MachineDriver()
+        # Model entries' API keys, encrypted with a key file beside the database.
+        self.vault = Vault(Path(self.store.path).parent)
         self.bus = EventBus()
         self.router = ChannelRouter(self.store, self.bus)
         # Holds the previous /metrics reading per endpoint so throughput can be
@@ -257,6 +261,7 @@ class ControlPlane:
 
 def create_app(cp: "ControlPlane") -> Starlette:
     store, driver, bus, router = cp.store, cp.driver, cp.bus, cp.router
+    vault = cp.vault
     sampler = cp.sampler
 
     # ------------------------------------------------------------------ auth
@@ -448,6 +453,8 @@ def create_app(cp: "ControlPlane") -> Starlette:
         return JSONResponse({
             "machines": store.machines(),
             "agents": store.agents(),
+            # Model entries for the agent forms' Model pickers (no keys).
+            "model_entries": [_model_view(e) for e in store.model_entries()],
             "channels": store.channels(),
             "settings": store.settings(),
             "defaults": dict(DEFAULT_SETTINGS),
@@ -626,6 +633,13 @@ def create_app(cp: "ControlPlane") -> Starlette:
                 "per machine — pick another name, or delete that agent first."
             )
         settings = store.settings()
+        # A model entry supplies provider, model, endpoint and key (AC-MODELS-4).
+        entry = None
+        if payload.get("model_id") not in (None, "", 0):
+            entry = _entry_or_404(int(payload["model_id"]))
+            payload = {**payload, "provider": entry["provider"], "model": entry["model"],
+                       "endpoint": entry.get("endpoint") or "",
+                       "api_key": vault.decrypt(entry["api_key"])}
         # Extras only: the core tools (web_request, exec_command, send_to_agent,
         # share_file, read_shared, ...) are registered by every runtime.
         tools = payload.get("tools") or ""
@@ -659,6 +673,14 @@ def create_app(cp: "ControlPlane") -> Starlette:
         # later; install.sh --list never reports it back.
         result["endpoint"] = str(payload.get("endpoint") or "")
         agent = await in_thread(store.upsert_agent, int(machine["id"]), result)
+        if entry is not None:
+            await in_thread(store.set_agent_model, int(agent["id"]), int(entry["id"]))
+            # install.sh knows provider, model and endpoint only; the entry's
+            # call settings go in now. Nothing to do when it has none.
+            if entry.get("options"):
+                result["model_sync"] = await sync_agent_model(int(agent["id"]), push_key=False)
+            agent = store.agent(int(agent["id"])) or agent
+            bus.publish({"type": "models"})
         bus.publish({"type": "agents"})
         return JSONResponse({"agent": agent, "result": result})
 
@@ -1040,6 +1062,27 @@ def create_app(cp: "ControlPlane") -> Starlette:
             except agent_config.ConfigError as exc:
                 raise ValueError(str(exc)) from exc
 
+        # AC-MODELS-5: an agent on a model entry gets the entry's provider,
+        # model, endpoint and call settings whatever the form or YAML said,
+        # and its key. "model_id" absent keeps the agent's current choice.
+        choice_made = "model_id" in payload
+        if choice_made:
+            raw_choice = payload.get("model_id")
+            entry_id = int(raw_choice) if raw_choice not in (None, "", 0) else None
+        else:
+            entry_id = agent.get("model_id")
+        entry = _entry_or_404(int(entry_id)) if entry_id else None
+        entry_key = ""
+        if entry is not None:
+            text = agent_config.merge(text, model_entries.properties(entry))
+            touches_yaml = True
+            if choice_made and entry_id != agent.get("model_id"):
+                entry_key = vault.decrypt(entry["api_key"])
+            if payload.get("api_key"):
+                warnings.append(f"the key typed here was not saved: this agent uses the "
+                                f"model entry '{entry['name']}', whose key it gets")
+                payload = {**payload, "api_key": ""}
+
         instructions = payload.get("instructions")
         if instructions is not None and instructions == current["instructions"]:
             instructions = None                      # nothing changed, skip the write
@@ -1066,6 +1109,10 @@ def create_app(cp: "ControlPlane") -> Starlette:
             driver.write_agent_files, machine, prefix,
             text if touches_yaml else None, instructions,
         )
+        if choice_made and entry_id != agent.get("model_id"):
+            await in_thread(store.set_agent_model, int(agent["id"]), entry_id)
+            bus.publish({"type": "models"})
+        api_key = api_key or entry_key
         if api_key:
             # Named after the provider in the config just written, so switching
             # provider and pasting its key in one save lands in the right place.
@@ -1126,6 +1173,9 @@ def create_app(cp: "ControlPlane") -> Starlette:
             "description": parsed.get("description") or "",
             "ready": agent["ready"], "problems": agent["problems"],
         })
+        if entry is not None:
+            await in_thread(store.set_agent_model_fields, int(agent["id"]), entry["provider"],
+                            entry["model"], entry.get("endpoint") or "")
         bus.publish({"type": "agents"})
         return JSONResponse({
             "yaml": text, "written": written, "restart": restart, "warnings": warnings,
@@ -1296,6 +1346,234 @@ def create_app(cp: "ControlPlane") -> Starlette:
         return JSONResponse({"resolved": approval_id})
 
     # -- settings ---------------------------------------------------------
+
+    # ---------------------------------------------------------- model entries
+    # docs/design/agent-board/models.md, AC-MODELS-*. An entry is written into
+    # each agent that uses it — agent.yaml and .env — and the agent restarted,
+    # so agents still run on their own. Keys are kept encrypted (vault.py) and
+    # never sent back to the page.
+
+    def _model_view(entry: Dict[str, Any]) -> Dict[str, Any]:
+        view = {k: v for k, v in entry.items() if k != "api_key"}
+        view["has_key"] = bool(entry.get("api_key"))
+        view["agents"] = store.agents_on_model(int(entry["id"]))
+        return view
+
+    def _entry_or_404(entry_id: int) -> Dict[str, Any]:
+        entry = store.model_entry(int(entry_id))
+        if entry is None:
+            raise LookupError("no such model entry")
+        return entry
+
+    async def sync_agent_model(agent_id: int, push_key: bool) -> Dict[str, Any]:
+        """
+        Write an agent's model entry into its agent.yaml (and its key into .env
+        when ``push_key``), then restart it. An agent already up to date is left
+        alone (AC-MODELS-3).
+        """
+        agent, machine = _agent_and_machine(agent_id)
+        result: Dict[str, Any] = {"agent_id": agent_id,
+                                  "agent": agent.get("qualified") or agent["name"],
+                                  "ok": False, "changed": False}
+        entry = store.model_entry(int(agent["model_id"])) if agent.get("model_id") else None
+        if entry is None:
+            result["ok"] = True
+            return result
+        try:
+            prefix = str(agent["prefix"] or "")
+            files = await in_thread(driver.read_agent_files, machine, prefix)
+            text = agent_config.merge(files["yaml"], model_entries.properties(entry))
+            changed = agent_config.parse(text) != agent_config.parse(files["yaml"])
+            key = vault.decrypt(entry["api_key"]) if push_key else ""
+            if not changed and not key:
+                result["ok"] = True
+                return result
+            if changed:
+                await in_thread(driver.write_agent_files, machine, prefix, text, None)
+            if key:
+                await in_thread(driver.set_env_var, machine, prefix,
+                                key_name_for(entry["provider"]), key)
+            result["changed"] = True
+            await in_thread(store.set_agent_model_fields, agent_id, entry["provider"],
+                            entry["model"], entry.get("endpoint") or "")
+            outcome = await in_thread(
+                driver.supervisor_action, machine, prefix, agent["name"], "restart")
+            result["ok"] = bool(outcome.get("ok"))
+            if not outcome.get("ok"):
+                result["error"] = ("settings saved, but the restart failed: "
+                                   f"{str(outcome.get('output', ''))[:300]}")
+        except MachineError as exc:
+            result["error"] = exc.detail()
+        except (VaultError, agent_config.ConfigError, LookupError, ValueError) as exc:
+            result["error"] = str(exc)
+        logger.info(f"models: synced {result['agent']}: "
+                    f"{'changed' if result['changed'] else 'unchanged'}"
+                    f"{', ' + result['error'] if result.get('error') else ''}")
+        return result
+
+    @guard
+    async def list_model_entries(request: Request) -> Response:
+        return JSONResponse({"entries": [_model_view(e) for e in store.model_entries()],
+                             "providers": list(model_entries.PROVIDERS)})
+
+    @guard
+    async def create_model_entry(request: Request) -> Response:
+        payload = await body(request)
+        entry = model_entries.clean(payload)
+        key = model_entries.check_key(str(payload.get("api_key") or ""))
+        saved = await in_thread(store.add_model_entry, entry, vault.encrypt(key))
+        bus.publish({"type": "models"})
+        return JSONResponse({"entry": _model_view(saved)})
+
+    @guard
+    async def update_model_entry(request: Request) -> Response:
+        """Save, then bring every agent on the entry up to date (AC-MODELS-3)."""
+        entry_id = int(request.path_params["entry_id"])
+        before = _entry_or_404(entry_id)
+        payload = await body(request)
+        entry = model_entries.clean(payload)
+        key = model_entries.check_key(str(payload.get("api_key") or ""))
+        stored = vault.encrypt(key) if key else ("" if payload.get("clear_key") else None)
+        saved = await in_thread(store.update_model_entry, entry_id, entry, stored)
+        # A new key, or a provider that reads its key from another variable,
+        # means the key goes out again.
+        push_key = bool(key) or (bool(saved.get("api_key"))
+                                 and key_name_for(before["provider"]) != key_name_for(entry["provider"]))
+        synced = await asyncio.gather(*(sync_agent_model(a, push_key)
+                                        for a in store.agents_on_model(entry_id)))
+        bus.publish({"type": "models"})
+        bus.publish({"type": "agents"})
+        return JSONResponse({"entry": _model_view(saved), "synced": list(synced)})
+
+    @guard
+    async def delete_model_entry(request: Request) -> Response:
+        entry_id = int(request.path_params["entry_id"])
+        _entry_or_404(entry_id)
+        await in_thread(store.delete_model_entry, entry_id)
+        bus.publish({"type": "models"})
+        return JSONResponse({"deleted": entry_id})
+
+    @guard
+    async def test_model_entry(request: Request) -> Response:
+        """
+        Ask the endpoint for its models, from the board, with the form's values
+        (saved or not); the stored key is used when none is typed (AC-MODELS-6).
+        """
+        payload = await body(request)
+        key = _form_key(payload)
+        provider = str(payload.get("provider") or "").strip().lower()
+        result = await model_catalog.list_entry_models(
+            provider, str(payload.get("endpoint") or "").strip().rstrip("/"), key)
+        model = str(payload.get("model") or "").strip()
+        result["found"] = bool(model) and model in result.get("models", [])
+        return JSONResponse(result)
+
+    def _form_key(payload: Dict[str, Any]) -> str:
+        """The key typed in the form, else the entry's stored one."""
+        key = model_entries.check_key(str(payload.get("api_key") or ""))
+        if not key and payload.get("id") and not payload.get("clear_key"):
+            key = vault.decrypt(_entry_or_404(int(payload["id"]))["api_key"])
+        return key
+
+    @guard
+    async def infer_model_entry(request: Request) -> Response:
+        """
+        Send the test conversation (AC-MODELS-9) with the form's values (saved
+        or not), from the board, and report the reply, time and tokens.
+        """
+        payload = await body(request)
+        key = _form_key(payload)
+        options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+        # At least TEST_TIMEOUT: a slow first answer (a cold vllm, a thinking
+        # model) is what a test is often run to see. A longer entry timeout wins.
+        try:
+            timeout = float(options.get("request_timeout") or 0)
+        except (TypeError, ValueError):
+            timeout = 0.0
+        messages = model_catalog.chat_messages(payload.get("messages"))
+        result = await model_catalog.infer_entry(
+            str(payload.get("provider") or ""),
+            str(payload.get("endpoint") or "").strip().rstrip("/"),
+            key, str(payload.get("model") or ""),
+            timeout=min(max(timeout, model_catalog.TEST_TIMEOUT), 300.0),
+            messages=messages)
+        return JSONResponse(result)
+
+    @guard
+    async def import_model_entries(request: Request) -> Response:
+        """
+        One entry per distinct model setup among agents not on an entry, and
+        those agents linked to it (AC-MODELS-7). Their keys stay in their own
+        .env files; nothing is rewritten or restarted.
+        """
+        candidates = [a for a in store.agents() if not a.get("model_id")]
+
+        async def read(agent: Dict[str, Any]) -> Dict[str, Any]:
+            machine = store.machine(int(agent["machine_id"])) or {}
+            try:
+                files = await in_thread(driver.read_agent_files, machine,
+                                        str(agent["prefix"] or ""))
+                return agent_config.parse(files["yaml"])
+            except Exception:   # noqa: BLE001 — fall back to the board's record
+                return {}
+
+        configs = await asyncio.gather(*(read(a) for a in candidates))
+        entries = store.model_entries()
+        shape = lambda e: json.dumps({k: e.get(k) for k in  # noqa: E731
+                                      ("provider", "model", "endpoint", "options")},
+                                     sort_keys=True)
+        created: List[str] = []
+        linked: List[Dict[str, str]] = []
+        skipped: List[str] = []
+        for agent, data in zip(candidates, configs):
+            name = agent.get("qualified") or agent["name"]
+            found = model_entries.from_agent_yaml(data, agent)
+            try:
+                found = found and model_entries.clean({**found, "name": "import"})
+            except ValueError:
+                found = None
+            if not found:
+                skipped.append(name)
+                continue
+            match = next((e for e in entries if shape(e) == shape(found)), None)
+            if match is None:
+                found["name"] = model_entries.import_name(found, {e["name"] for e in entries})
+                match = await in_thread(store.add_model_entry, found, "")
+                entries.append(match)
+                created.append(match["name"])
+            await in_thread(store.set_agent_model, int(agent["id"]), int(match["id"]))
+            linked.append({"agent": name, "entry": match["name"]})
+        bus.publish({"type": "models"})
+        bus.publish({"type": "agents"})
+        return JSONResponse({"created": created, "linked": linked, "skipped": skipped})
+
+    @guard
+    async def set_agent_model_entry(request: Request) -> Response:
+        """Put an agent on a model entry, or back on its own settings (null)."""
+        agent_id = int(request.path_params["agent_id"])
+        agent, machine = _agent_and_machine(agent_id)
+        payload = await body(request)
+        raw = payload.get("model_id")
+        entry_id = int(raw) if raw not in (None, "", 0) else None
+        entry = _entry_or_404(entry_id) if entry_id else None
+        await in_thread(store.set_agent_model, agent_id, entry_id)
+        sync = None
+        warnings: List[str] = []
+        if entry is not None:
+            sync = await sync_agent_model(agent_id, push_key=True)
+            if not entry.get("api_key") and entry["provider"] != "vllm":
+                key_name = key_name_for(entry["provider"])
+                try:
+                    names = await in_thread(driver.env_names, machine, str(agent["prefix"] or ""))
+                    if key_name not in names:
+                        warnings.append(f"'{entry['name']}' has no API key and this agent's "
+                                        f".env has no {key_name} — add the key to the entry")
+                except MachineError:
+                    pass
+        bus.publish({"type": "models"})
+        bus.publish({"type": "agents"})
+        return JSONResponse({"agent": store.agent(agent_id), "sync": sync,
+                             "warnings": warnings})
 
     # ------------------------------------------------------------ MCP catalog
     # docs/design/mcp.md, MCP-CAT-*. Definitions live here; an agent's attached
@@ -1872,6 +2150,14 @@ def create_app(cp: "ControlPlane") -> Starlette:
         Route("/api/jobs/{job_id:int}/check", check_job, methods=["POST"]),
         Route("/api/jobs/{job_id:int}/cancel", cancel_job, methods=["POST"]),
         Route("/api/approvals/{approval_id}", resolve_approval, methods=["POST"]),
+        Route("/api/model-entries", list_model_entries),
+        Route("/api/model-entries", create_model_entry, methods=["POST"]),
+        Route("/api/model-entries/test", test_model_entry, methods=["POST"]),
+        Route("/api/model-entries/infer", infer_model_entry, methods=["POST"]),
+        Route("/api/model-entries/import", import_model_entries, methods=["POST"]),
+        Route("/api/model-entries/{entry_id:int}", update_model_entry, methods=["PUT"]),
+        Route("/api/model-entries/{entry_id:int}", delete_model_entry, methods=["DELETE"]),
+        Route("/api/agents/{agent_id:int}/model", set_agent_model_entry, methods=["PUT"]),
         Route("/api/mcp", list_mcp),
         Route("/api/mcp/registry", search_mcp_registry),
         Route("/api/mcp", create_mcp, methods=["POST"]),

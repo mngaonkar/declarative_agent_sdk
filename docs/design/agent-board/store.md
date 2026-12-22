@@ -54,6 +54,12 @@ state.
   characters, sender, relay depth, state, last status, started / updated /
   finished. `update_job` stamps `finished` when the state is not open
   (`working`, `background`, `input`).
+- AC-STORE-15: `models` holds model entries (AC-MODELS-1): name (unique),
+  provider, model, endpoint, options (JSON) and `api_key`, the vault's
+  ciphertext ('' for none; AC-VAULT-1). `agents.model_id` names the entry an
+  agent is on (NULL: its own settings). An entry still named by an agent
+  cannot be deleted; `update_model_entry` keeps the stored key unless given
+  one ('' removes it).
 - AC-STORE-6: `upsert_agent` records an install result or an `--list` entry,
   matched by machine and name. `prune_agents` drops records of agents no
   longer on the machine.

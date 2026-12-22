@@ -627,6 +627,46 @@ Two consequences of a dispatch timing out, both now stated in the channel:
   again: the lean loop drops an abandoned approval on its next turn and
   carries on.
 
+## Model entries
+
+The **Models** tab holds model endpoints set up once: a name, the provider
+(openai, google, anthropic or vllm), the model ID, an endpoint URL (required
+for vllm; for the others, empty means the provider's own API), the API key,
+and optionally temperature, max output tokens and the call timeout.
+
+An agent uses one by picking it under **Model** in its ⚙ Settings, or in the
+create form, where the entry you used last is already chosen. No endpoint,
+provider or key is typed for the agent: the board writes the entry into the
+agent's own `agent.yaml` and its key into the agent's `.env`, and restarts it.
+The agent keeps running on its own — it does not need the board to reach its
+model. **Custom** at the end of the list sets an agent's provider, endpoint,
+model and key by hand instead, as before.
+
+Editing an entry updates every agent on it: the board asks first, naming
+them, then rewrites and restarts only the agents whose settings changed. Switch
+every agent from one model to another by editing one entry.
+
+- **Keys** are stored encrypted, with a key file beside the database
+  (`~/.agent-board/secret.key`, 0600). They are never shown again, only
+  written into the `.env` of agents on the entry. Leave the key field empty
+  to keep the stored one. Keep `secret.key` with `control.db` if you move the
+  board: without it the stored keys cannot be read and must be entered again.
+- **Test** next to the Model field asks the endpoint for its models, from the
+  board, and says whether the model ID is one of them. A vllm server must
+  also be reachable from each agent's machine, which Test does not check.
+- **Test** on each row opens a conversation with that model: type a
+  message, press Enter, and see the reply with its time to first token (TTFT),
+  output speed (tok/s), total time and tokens used, or the provider's reason for refusing (a wrong model ID, a
+  bad key, no credit). **Test inference** in the editor opens the same
+  conversation with the values as typed, before you save them. Each message
+  re-sends the whole conversation, so it costs tokens; **New conversation**
+  starts over. Nothing is saved and no agent sees it.
+- **Import from agents** creates entries from the models your agents use now
+  and links them, changing nothing on the agents. Their keys stay in their own
+  `.env`; add a key to an entry later to manage it from here.
+- An entry used by agents cannot be deleted: move them to another entry, or
+  to their own settings ("none"), first.
+
 ## MCP servers
 
 Define [MCP](https://modelcontextprotocol.io) servers once on the **MCP**

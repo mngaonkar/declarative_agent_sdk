@@ -74,6 +74,14 @@ stream and the static UI.
 
 - AC-SERVER-16: On start-up the app asks the router to follow open jobs again
   (ROUTER-JOB-6); a failure there is logged and the board starts anyway.
+- AC-SERVER-17: Model entries (models.md): `GET/POST /api/model-entries`,
+  `PUT/DELETE /api/model-entries/{id}` (PUT answers with each agent's sync
+  result, AC-MODELS-3), `POST /api/model-entries/test` (AC-MODELS-6), `POST /api/model-entries/infer` (AC-MODELS-9),
+  `POST /api/model-entries/import` (AC-MODELS-7), and
+  `PUT /api/agents/{id}/model` with `{"model_id": id | null}`. `POST
+  /api/agents` and `PUT /api/agents/{id}/config` take `model_id` too
+  (AC-MODELS-4, 5). `/api/state` lists entries for the agent forms. No route
+  returns a key.
 
 **Rules — logs:**
 

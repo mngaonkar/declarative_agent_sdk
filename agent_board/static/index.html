@@ -25,6 +25,7 @@
       <button class="view-tab active" data-view="board">Board</button>
       <button class="view-tab" data-view="agents">Agents</button>
       <button class="view-tab" data-view="machines">Machines</button>
+      <button class="view-tab" data-view="models">Models</button>
       <button class="view-tab" data-view="mcp">MCP</button>
       <button class="view-tab" data-view="logs">Logs</button>
       <button class="view-tab" data-view="settings">Settings</button>
@@ -130,13 +131,27 @@
   <!-- ─── machines view ───────────────────────────────────────────────── -->
   <main class="pane hidden" id="view-machines">
     <header class="pane-head">
-      <div><h1>Machines</h1><p class="sub">macOS or Linux hosts reachable over SSH, with <code>uv</code> installed</p></div>
+      <div><h1>Machines</h1><p class="sub">macOS or Linux hosts reachable over SSH, with <code>curl</code> or <code>wget</code></p></div>
       <div class="head-actions">
         <button class="btn" id="check-machines" title="Test every machine now">Check all</button>
         <button class="btn primary" id="new-machine">Register machine</button>
       </div>
     </header>
     <div class="scroll"><table class="grid" id="machines-table"></table></div>
+  </main>
+
+  <!-- ─── models view ─────────────────────────────────────────────────── -->
+  <main class="pane hidden" id="view-models">
+    <header class="pane-head">
+      <div><h1>Models</h1><p class="sub">Model endpoints set up once — agents choose one in
+        ⚙ Settings, and editing it here updates every agent using it</p></div>
+      <div class="head-actions">
+        <button class="btn" id="import-models"
+          title="Create entries from the models your agents use now, and link them">Import from agents</button>
+        <button class="btn primary" id="new-model">Add model</button>
+      </div>
+    </header>
+    <div class="scroll"><table class="grid" id="models-table"></table></div>
   </main>
 
   <!-- ─── MCP view ────────────────────────────────────────────────────── -->
@@ -296,6 +311,46 @@
   </form>
 </template>
 
+<template id="tpl-model-form">
+  <form class="form">
+    <label>Name <input name="name" required placeholder="gpt-5.1, qwen-amd…">
+      <small>What agents' settings show. Letters, digits, <code>.</code> <code>-</code> <code>_</code>.</small>
+    </label>
+    <label>Provider <select name="provider">
+      <option value="openai">openai</option><option value="google">google</option>
+      <option value="anthropic">anthropic</option><option value="vllm">vllm</option>
+    </select></label>
+    <label>Endpoint <input name="endpoint" autocomplete="off">
+      <small>Required for vllm. For the others, empty means the provider's own API.
+             It must be reachable from each agent's machine, not only from this board.</small>
+    </label>
+    <label>Model
+      <span class="field-row">
+        <input name="model" required autocomplete="off" placeholder="model ID">
+        <datalist></datalist>
+        <button type="button" class="btn small test-model" title="Ask the endpoint for its models, from this board">Test</button>
+      </span>
+      <small class="note model-test-note"></small>
+    </label>
+    <label>API key <input name="api_key" type="password" autocomplete="new-password">
+      <small>Kept encrypted on the board and written into each agent's <code>.env</code>
+             that uses this entry. Never shown again.</small>
+    </label>
+    <label class="check clear-key-row hidden"><input name="clear_key" type="checkbox"> Remove the stored key</label>
+    <div class="row">
+      <label>Temperature <input name="temperature" type="number" step="0.05" min="0" max="2"></label>
+      <label>Max output tokens <input name="max_tokens" type="number" min="1"></label>
+      <label>Call timeout (s) <input name="request_timeout" type="number" min="1" step="10"></label>
+    </div>
+    <p class="note">Empty settings are removed from the agents, which then use their runtime's defaults.</p>
+    <div class="model-infer-result hidden"></div>
+    <div class="form-actions">
+      <button type="button" class="btn infer-model" title="Chat with the model as set here, saved or not, from this board">Test inference</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</template>
+
 <template id="tpl-mcp-form">
   <form class="form mcp-form">
     <label class="preset-row">Start from a preset
@@ -353,18 +408,21 @@
              <code>name.machine</code>.</small>
     </label>
     <label>Description <input name="description" placeholder="one line for the agent card"></label>
+    <label>Model <select name="model_id"><option value="">Custom — set provider, endpoint and model by hand</option></select>
+      <small id="model-entry-note"></small>
+    </label>
     <div class="row">
       <label>Framework <select name="framework">
         <option value="lean">lean</option><option value="adk">adk</option>
         <option value="deepagent">deepagent</option>
       </select></label>
-      <label>Provider <select name="provider">
+      <label class="own-model">Provider <select name="provider">
         <option value="openai">openai</option><option value="google">google</option>
         <option value="anthropic">anthropic</option><option value="vllm">vllm</option>
       </select></label>
     </div>
-    <label>Endpoint <input name="endpoint" placeholder="http://10.0.0.147:11434/v1 (vLLM)"></label>
-    <label>Model <input name="model" list="model-options" autocomplete="off">
+    <label class="own-model">Endpoint <input name="endpoint" placeholder="http://10.0.0.147:11434/v1 (vLLM)"></label>
+    <label class="own-model">Model <input name="model" list="model-options" autocomplete="off">
       <datalist id="model-options"></datalist>
       <small id="model-note"></small>
     </label>
@@ -400,7 +458,7 @@
     <label>Git ref <input name="sdk_ref" placeholder="master (only used with git)"></label>
     <label>Instructions <textarea name="instructions" rows="4"
       placeholder="You are a research agent. Answer concisely."></textarea></label>
-    <label>API key <input name="api_key" type="password" placeholder="leave empty to use the machine's own env">
+    <label class="own-model">API key <input name="api_key" type="password" placeholder="leave empty to use the machine's own env">
       <small>Sent over SSH stdin to a 0600 file, handed to <code>--env-file</code>, then deleted. Never in argv.</small>
     </label>
     <label class="check"><input name="approval" type="checkbox" checked> Require tool approval</label>

@@ -164,6 +164,22 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     updated TEXT NOT NULL
 );
 
+-- Model entries (docs/design/agent-board/models.md, AC-MODELS-*): an endpoint
+-- configured once, which agents refer to by agents.model_id. api_key is
+-- encrypted by vault.py ('' = none); it is never returned by the API.
+CREATE TABLE IF NOT EXISTS models (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    name     TEXT NOT NULL UNIQUE,
+    provider TEXT NOT NULL,
+    model    TEXT NOT NULL,
+    endpoint TEXT NOT NULL DEFAULT '',
+    -- {"temperature": .., "max_tokens": .., "request_timeout": ..}
+    options  TEXT NOT NULL DEFAULT '{}',
+    api_key  TEXT NOT NULL DEFAULT '',
+    created  TEXT NOT NULL,
+    updated  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS agent_mcp (
     agent_id  INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     server_id INTEGER NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
@@ -298,7 +314,9 @@ class Store:
         for column, ddl in (("prefix", "TEXT NOT NULL DEFAULT ''"),
                             ("endpoint", "TEXT NOT NULL DEFAULT ''"),
                             # Bumped by "clear context": see context_id_for().
-                            ("context_epoch", "INTEGER NOT NULL DEFAULT 0")):
+                            ("context_epoch", "INTEGER NOT NULL DEFAULT 0"),
+                            # The model entry it uses; NULL = its own settings (AC-STORE-15).
+                            ("model_id", "INTEGER")):
             if column not in agent_columns:
                 self._write(f"ALTER TABLE agents ADD COLUMN {column} {ddl}")
                 logger.info(f"store: added agents.{column}")
@@ -615,6 +633,67 @@ class Store:
             sql += " AND l.server_id = ?"
             args += (server_id,)
         return [self._decode_mcp(r) for r in self._rows(sql + " ORDER BY s.name", args)]
+
+    # ---------------------------------------------------------- model entries
+    # AC-STORE-15. api_key is the vault's ciphertext; the caller encrypts.
+
+    def _decode_model(self, row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if row is not None:
+            try:
+                row["options"] = json.loads(row.get("options") or "{}")
+            except json.JSONDecodeError:
+                row["options"] = {}
+        return row
+
+    def model_entries(self) -> List[Dict[str, Any]]:
+        return [self._decode_model(r) for r in self._rows("SELECT * FROM models ORDER BY name")]
+
+    def model_entry(self, entry_id: int) -> Optional[Dict[str, Any]]:
+        return self._decode_model(self._row("SELECT * FROM models WHERE id = ?", (entry_id,)))
+
+    def add_model_entry(self, entry: Dict[str, Any], api_key: str = "") -> Dict[str, Any]:
+        if self._row("SELECT id FROM models WHERE name = ?", (entry["name"],)):
+            raise ValueError(f"a model entry named '{entry['name']}' already exists")
+        entry_id = self._write(
+            "INSERT INTO models (name, provider, model, endpoint, options, api_key, "
+            "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (entry["name"], entry["provider"], entry["model"], entry.get("endpoint") or "",
+             json.dumps(entry.get("options") or {}), api_key, _now(), _now()))
+        return self.model_entry(entry_id) or {}
+
+    def update_model_entry(self, entry_id: int, entry: Dict[str, Any],
+                           api_key: Optional[str] = None) -> Dict[str, Any]:
+        """``api_key`` None keeps the stored one; '' removes it."""
+        if self._row("SELECT id FROM models WHERE name = ? AND id != ?",
+                     (entry["name"], entry_id)):
+            raise ValueError(f"a model entry named '{entry['name']}' already exists")
+        self._write(
+            "UPDATE models SET name = ?, provider = ?, model = ?, endpoint = ?, options = ?, "
+            "updated = ? WHERE id = ?",
+            (entry["name"], entry["provider"], entry["model"], entry.get("endpoint") or "",
+             json.dumps(entry.get("options") or {}), _now(), entry_id))
+        if api_key is not None:
+            self._write("UPDATE models SET api_key = ? WHERE id = ?", (api_key, entry_id))
+        return self.model_entry(entry_id) or {}
+
+    def delete_model_entry(self, entry_id: int) -> None:
+        if self.agents_on_model(entry_id):
+            raise ValueError("agents still use this model entry — move them to another "
+                             "entry (or to their own settings) first")
+        self._write("DELETE FROM models WHERE id = ?", (entry_id,))
+
+    def set_agent_model(self, agent_id: int, entry_id: Optional[int]) -> None:
+        self._write("UPDATE agents SET model_id = ? WHERE id = ?", (entry_id, agent_id))
+
+    def agents_on_model(self, entry_id: int) -> List[int]:
+        return [int(r["id"]) for r in self._rows(
+            "SELECT id FROM agents WHERE model_id = ? ORDER BY id", (entry_id,))]
+
+    def set_agent_model_fields(self, agent_id: int, provider: str, model: str,
+                               endpoint: str) -> None:
+        """Keep the record in step with what a model entry wrote to agent.yaml."""
+        self._write("UPDATE agents SET provider = ?, model = ?, endpoint = ? WHERE id = ?",
+                    (provider, model, endpoint, agent_id))
 
     def add_channel(self, name: str, topic: str = "") -> Dict[str, Any]:
         channel_id = self._write(
