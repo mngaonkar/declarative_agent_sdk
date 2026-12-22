@@ -383,19 +383,26 @@ def cmd_control(args: argparse.Namespace) -> int:
     if args.log_level:
         os.environ["SDK_LOG_LEVEL"] = args.log_level
 
-    plane = ControlPlane(
-        db_path=args.db,
-        token=args.token if args.token is not None else None,
-        public_url=args.public_url or "",
-    )
-    print(f"agent-board → http://{args.host}:{args.port}")
+    try:
+        plane = ControlPlane(
+            db_path=args.db,
+            token=args.token if args.token is not None else None,
+            host=args.host,
+            port=args.port,
+        )
+        bind_ip = plane.bind_ip()
+    except (ValueError, RuntimeError) as exc:
+        print(f"\n{exc}\n", file=sys.stderr)
+        return 2
+    print(f"agent-board → {plane.public_url}"
+          + (f"  (listening on {bind_ip})" if bind_ip != args.host else ""))
     print(f"  store:   {plane.store.path}")
     print(f"  agents:  {len(plane.store.agents())} on {len(plane.store.machines())} machine(s)")
     if not plane.token:
         print("  auth:    none — anything that can reach this port can provision "
               "agents with shell access")
     try:
-        plane.run(host=args.host, port=args.port)
+        plane.run()
     except RuntimeError as exc:
         print(f"\n{exc}\n", file=sys.stderr)
         return 1
@@ -441,17 +448,16 @@ def build_parser() -> argparse.ArgumentParser:
         "board", aliases=["control"],
         help="Run the agent-board service (board + machine provisioning)")
     control_cmd.add_argument("--host", default="127.0.0.1",
-                             help="Bind address (default: 127.0.0.1). A non-loopback bind "
-                                  "requires AGENT_BOARD_TOKEN.")
+                             help="The address, or a name resolving to one, that the board "
+                                  "listens on and that agents are told to call back on "
+                                  "(default: 127.0.0.1, this machine only). Not 0.0.0.0. "
+                                  "Anything but loopback requires AGENT_BOARD_TOKEN.")
     control_cmd.add_argument("--port", type=int, default=8900, help="Port (default: 8900)")
     control_cmd.add_argument("--db", default=None,
                              help="SQLite store (default: ~/.agent-board/control.db, or "
                                   "~/.agents-control/control.db when only that exists)")
     control_cmd.add_argument("--token", default=None,
                              help="API token; defaults to $AGENT_BOARD_TOKEN")
-    control_cmd.add_argument("--public-url", default=None,
-                             help="URL agents should call back on, if it is not "
-                                  "http://<host>:<port> (NAT, proxy, container)")
     control_cmd.add_argument("--log-level", default=None,
                              choices=("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
                              type=str.upper, help="SDK log level")

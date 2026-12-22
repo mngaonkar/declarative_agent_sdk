@@ -10,8 +10,13 @@ stream and the static UI.
 
 **Rules — security:**
 
-- AC-SERVER-1: Binding anything but loopback without a token is refused at
-  start (AC-1). With a token, every route needs `Authorization: Bearer
+- AC-SERVER-1: Listening on anything but loopback without a token is refused
+  at start (AC-1). Where it listens, and what agents are given as
+  `AGENT_BOARD_URL`, are both `--host` (AC-HOST-1..3).
+- AC-SERVER-1a: An agent on another machine is not created, and not given a
+  refreshed board address on reinstall, while the board is on loopback
+  (`ControlPlane.unreachable_from`): it would dial itself. The request is a 400
+  saying which `--host` to use. With a token, every route needs `Authorization: Bearer
   <token>` (or `?token=`), except `/`, `/index.html`, `/healthz` and
   `/static/…`. The one other way in: a file ticket (AC-SERVER-13) opens
   `GET /api/files/relay` for the single link it was made for.
@@ -143,3 +148,23 @@ stream and the static UI.
 
 **Tests:** `tests/test_agent_board.py`, `tests/test_board_logs.py`,
 `tests/test_bind_address.py`, `tests/test_file_tickets.py`.
+
+## `agent_board/board_host.py`
+
+**Does:** turns `--host` into where the board listens and what agents are
+told to call back on.
+
+**Rules:**
+
+- AC-HOST-1: One setting does both. Agents get `http://<host as typed>:<port>`
+  (a name stays a name; IPv6 in brackets); the board listens on the IP it
+  stands for. There is no separate public URL.
+- AC-HOST-2: `0.0.0.0`, `::` and an empty host are refused when the
+  `ControlPlane` is built: not an address an agent can connect to. The error
+  lists this machine's addresses (`local_addresses`, best effort).
+- AC-HOST-3: At start, `resolve_bind` resolves the host (IPv4 before IPv6) and
+  uses the first address this machine can bind; a name that does not resolve,
+  or resolves only elsewhere, is refused with what it resolved to.
+
+**Interface:** `check_host(host)`, `resolve_bind(host)`, `board_url(host, port)`,
+`is_loopback(host)`, `local_addresses()`, `BoardHostError` (a `ValueError`).

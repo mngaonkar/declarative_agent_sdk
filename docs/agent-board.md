@@ -20,7 +20,7 @@ Options go after `bash -s --`:
 
 ```bash
 curl -fsSL …/install.sh | bash -s -- --port 9000       # another port
-curl -fsSL …/install.sh | bash -s -- --host 0.0.0.0    # reachable from other machines (makes a token)
+curl -fsSL …/install.sh | bash -s -- --host 100.x.y.z  # reachable from other machines (makes a token)
 curl -fsSL …/install.sh | bash -s -- --ref v0.9.3      # a tag, branch or commit
 curl -fsSL …/install.sh | bash -s -- --no-service      # just the command
 curl -fsSL …/install.sh | bash -s -- --uninstall       # remove (keeps ~/.agent-board)
@@ -32,6 +32,28 @@ without changing anything. Run the installer again to upgrade.
 
 Bound to anything but `127.0.0.1`, the board needs a token: the installer
 generates one in `~/.agent-board/token`, and the page asks for it once.
+
+### The board's address
+
+`--host` is one setting with one meaning: the address the board **listens on**
+and the address **agents are told to call back on** (`AGENT_BOARD_URL` in each
+agent's `.env`, used by `send_to_agent`, `list_agents` and file links). So the
+two cannot disagree.
+
+- Give an IP, or a DNS name that resolves to an address of this machine, e.g.
+  its Tailscale address (`tailscale ip -4`) or its Tailscale name. The board
+  listens on the address the name resolves to, and agents get the name.
+- `0.0.0.0` / `::` (every interface) are refused: they are not addresses an
+  agent can connect to. The error lists this machine's addresses to choose from.
+- A name that resolves elsewhere (a typo, another machine, a proxy) is refused
+  at start, with what it resolved to.
+- The default, `127.0.0.1`, works while every agent runs on this machine. With
+  it, creating an agent on another machine, or reinstalling one with **Refresh
+  the board address**, is refused: that agent could not reach the board, and
+  its calls back would fail with "connection refused".
+
+Change `--host` and the agents keep the old address until you **Reinstall**
+them with **Refresh the board address and token** ticked.
 
 Installed this way, new agents install the SDK from GitHub (SDK source
 `git`), since there is no working tree to build a wheel from — see
@@ -58,8 +80,8 @@ agent-board used to be called agents-control. Nothing needs redoing:
 
 ```bash
 export AGENT_BOARD_TOKEN=$(openssl rand -hex 24)
-declarative-agent board --port 8900
-# → http://127.0.0.1:8900
+declarative-agent board --host 100.x.y.z --port 8900    # this machine's Tailscale address
+# → http://100.x.y.z:8900  (agents on other machines call back here)
 ```
 
 Four screens: **Board** (channels and chat), **Agents**, **Machines**,

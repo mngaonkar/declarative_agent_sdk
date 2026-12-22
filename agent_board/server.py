@@ -41,6 +41,7 @@ from declarative_agent_sdk.agent_board import config as agent_config
 from declarative_agent_sdk.agent_board import catalog as model_catalog
 from declarative_agent_sdk.agent_board import metrics as model_metrics
 from declarative_agent_sdk.agent_board import logbook
+from declarative_agent_sdk.agent_board import board_host
 from declarative_agent_sdk.agent_board import mcp_catalog
 from declarative_agent_sdk.agent_board import model_entries
 from declarative_agent_sdk.agent_board.vault import Vault, VaultError
@@ -180,8 +181,14 @@ class ControlPlane:
         self,
         db_path: Optional[str] = None,
         token: Optional[str] = None,
-        public_url: str = "",
+        host: str = "127.0.0.1",
+        port: int = 8900,
     ) -> None:
+        # One setting for where the board listens and where agents are told to
+        # find it (board_host). Refused here, before anything is opened, when
+        # it is "every interface".
+        board_host.check_host(host)
+        self.host, self.port = host, int(port)
         self.store = Store(db_path)
         # Beside the database: ~/.agent-board/logs/control.log by default.
         self.logbook = logbook.install(str(Path(self.store.path).parent / "logs"))
@@ -197,36 +204,61 @@ class ControlPlane:
         # Signs file tickets. Per process: a restart ends every ticket, and
         # the page simply asks for a new one.
         self.ticket_key = secrets.token_bytes(32)
-        self.public_url = public_url.rstrip("/")
+        # What agents are given as AGENT_BOARD_URL: the host exactly as typed,
+        # so a name stays a name in their .env.
+        self.public_url = board_host.board_url(host, self.port)
         self.app = create_app(self)
 
     # ------------------------------------------------------------------ run
 
-    def run(self, host: str = "127.0.0.1", port: int = 8900) -> None:
-        if host not in ("127.0.0.1", "localhost", "::1") and not self.token:
+    def bind_ip(self) -> str:
+        """The IP --host stands for on this machine; RuntimeError if none (board_host)."""
+        try:
+            return board_host.resolve_bind(self.host)
+        except board_host.BoardHostError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+    def run(self) -> None:
+        bind_ip = self.bind_ip()
+        if not board_host.is_loopback(bind_ip) and not self.token:
             raise RuntimeError(
-                f"refusing to bind {host} without a token: this service provisions "
-                "agents with shell access on every registered machine.\n"
+                f"refusing to listen on {self.host} without a token: this service "
+                "provisions agents with shell access on every registered machine.\n"
                 "  export AGENT_BOARD_TOKEN=$(openssl rand -hex 24)\n"
-                "  ...or bind 127.0.0.1 and reach it over an SSH tunnel."
+                "  ...or use --host 127.0.0.1 and reach it over an SSH tunnel."
             )
-        if not self.public_url:
-            # What agents are told to call back on. A loopback bind is only
-            # reachable by agents on this same machine.
-            self.public_url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}"
+        host, port = bind_ip, self.port
 
         try:
             import uvicorn
         except ImportError as exc:
             raise RuntimeError("uvicorn is required — pip install uvicorn") from exc
 
-        logger.info(f"agent-board on http://{host}:{port} (db {self.store.path})")
+        logger.info(f"agent-board on {self.public_url}"
+                    + (f" (listening on {host})" if host != self.host else "")
+                    + f" (db {self.store.path})")
         if not self.token:
             logger.warning("no AGENT_BOARD_TOKEN set — API is open to anything "
                            "that can reach the loopback port")
         uvicorn.run(self.app, host=host, port=port)
 
     # -------------------------------------------------------------- helpers
+
+    def unreachable_from(self, machine: Dict[str, Any]) -> str:
+        """
+        Why an agent on ``machine`` could not call this board back, or "".
+
+        A board on 127.0.0.1 is reachable from its own machine only; an agent
+        elsewhere given that address dials itself and gets "connection
+        refused" from send_to_agent, list_agents and the file relay.
+        """
+        if MachineDriver._is_local(machine) or not board_host.is_loopback(self.host):
+            return ""
+        return (f"the board listens on {self.host}, which '{machine.get('name')}' cannot "
+                "reach: an agent there could not call back (send_to_agent, list_agents, "
+                "file links). Restart the board with --host set to an address or name "
+                "that machine reaches it on, e.g. its Tailscale address, and "
+                "AGENT_BOARD_TOKEN set.")
 
     def agent_env(self, agent_name: str, machine_name: str = "") -> Dict[str, str]:
         """
@@ -650,6 +682,9 @@ def create_app(cp: "ControlPlane") -> Starlette:
         if isinstance(tools, (list, tuple)):
             tools = ",".join(str(t) for t in tools)
 
+        unreachable = cp.unreachable_from(machine)
+        if unreachable:
+            raise ValueError(f"cannot create an agent on '{machine['name']}': {unreachable}")
         result = await in_thread(
             driver.create_agent,
             machine,
@@ -742,6 +777,10 @@ def create_app(cp: "ControlPlane") -> Starlette:
 
         refreshed = []
         if payload.get("refresh_board_env", True):
+            unreachable = cp.unreachable_from(machine)
+            if unreachable:
+                raise ValueError(f"not reinstalling {agent['qualified']} with this board "
+                                 f"address: {unreachable}")
             for key, value in cp.agent_env(agent["name"], str(machine["name"])).items():
                 if not value:
                     continue          # an unset token is left as it is
