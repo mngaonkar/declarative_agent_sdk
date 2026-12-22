@@ -9,15 +9,58 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from a2a.types import TaskState
+from a2a.types import Message, Part, Role, Task, TaskState, TaskStatus
 
 import declarative_agent_sdk.agent_board.router as router_mod
+from declarative_agent_sdk.agent_board.router import ChannelRouter, EventBus
+from declarative_agent_sdk.agent_board.store import Store
 from declarative_agent_sdk.agents.lean.runtime.loop import LeanLoop, _call_preview
 from declarative_agent_sdk.agents.lean.runtime.skills import SkillRegistry
 from declarative_agent_sdk.agents.lean.runtime.tools import LeanToolRegistry
-from tests.test_thinking import Agent, board, said, task  # noqa: F401 - fixture
 
 WORKING, DONE = TaskState.TASK_STATE_WORKING, TaskState.TASK_STATE_COMPLETED
+
+
+# Kept here, not imported from test_thinking: CI does not put the repo root on
+# sys.path, so `from tests.… import` fails to collect there.
+def said(message_id: str, text: str) -> Message:
+    return Message(message_id=message_id, role=Role.ROLE_AGENT, parts=[Part(text=text)])
+
+
+def task(state, status: Message) -> Task:
+    return Task(id="t1", context_id="ctx", status=TaskStatus(state=state, message=status))
+
+
+class Agent:
+    def __init__(self, first, polls):
+        self.first, self.polls = first, list(polls)
+
+    def client(self, *args, **kwargs):
+        agent = self
+
+        class Client:
+            async def submit(self, prompt, context_id):
+                return agent.first
+
+            async def get_task(self, task_id, history_length=0):
+                return agent.polls.pop(0)
+
+        return Client()
+
+
+@pytest.fixture
+def board(tmp_path):
+    store = Store(str(tmp_path / "b.db"))
+    store.update_settings({"agent_timeout_seconds": 60, "poll_interval_seconds": 0.01,
+                           "poll_max_interval_seconds": 0.01})
+    router = ChannelRouter(store, EventBus())
+    machine = store.add_machine("box", "h")
+    coder = store.upsert_agent(machine["id"], {"name": "coder", "url": "http://coder:8000/"})
+    scout = store.upsert_agent(machine["id"], {"name": "scout", "url": "http://scout:8000/"})
+    channel = store.add_channel("dev")
+    store.join(channel["id"], coder["id"])
+    store.join(channel["id"], scout["id"])
+    return store, router, channel["id"], store.agent(coder["id"])
 
 
 class TestPreview:
