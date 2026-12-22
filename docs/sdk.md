@@ -159,11 +159,11 @@ declarative-agent discord --config PATH   serve an agent as a Discord bot
                           --embed         answers as embed cards
                           --log-level LVL DEBUG|INFO|WARNING|ERROR|CRITICAL
 declarative-agent board                 run the agent-board service
-                          --host ADDR     bind address (default 127.0.0.1)
+                          --host ADDR     address or name it listens on and agents call
+                                          back on (default 127.0.0.1; not 0.0.0.0)
                           --port N        port (default 8900)
                           --db PATH       SQLite store
                           --token STR     API token ($AGENT_BOARD_TOKEN)
-                          --public-url U  callback URL agents are given
 declarative-agent a2a                     placeholder, not wired up yet
 declarative-agent version
 ```

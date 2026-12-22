@@ -6,7 +6,7 @@
 #
 # Options go after `bash -s --`:
 #
-#   curl -fsSL …/install.sh | bash -s -- --port 9000 --host 0.0.0.0
+#   curl -fsSL …/install.sh | bash -s -- --port 9000 --host 100.100.133.22
 #
 # What it does, as the current user (no sudo):
 #   1. installs uv (https://astral.sh/uv) if it is missing;
@@ -58,9 +58,12 @@ Install agent-board.
   install.sh [--host ADDR] [--port N] [--ref REF] [--no-service] [--no-uv-install]
   install.sh --uninstall
 
-  --host ADDR      address to listen on (default 127.0.0.1, this machine only).
-                   Any other address needs a token; one is generated and kept
-                   in ~/.agent-board/token.
+  --host ADDR      the address (or a name resolving to one) the board listens
+                   on and agents call back on (default 127.0.0.1, this machine
+                   only). Not 0.0.0.0: give the address your agent machines
+                   reach this one on, e.g. its Tailscale address. Any other
+                   address needs a token; one is generated and kept in
+                   ~/.agent-board/token.
   --port N         port (default 8900)
   --ref REF        git branch, tag or commit to install (default master)
   --source SPEC    install from SPEC instead of git (a local checkout or a
@@ -91,6 +94,11 @@ USAGE
 
   case "$PORT" in ''|*[!0-9]*) die "--port must be a number: '$PORT'" ;; esac
   case "$HOST" in ''|*[!A-Za-z0-9.:_-]*) die "--host is not an address: '$HOST'" ;; esac
+  case "$HOST" in
+    0.0.0.0|::) die "--host $HOST would listen on every interface, which agents cannot call
+       back on. Give the one address (or name) your agent machines reach this one
+       on, e.g. its Tailscale address (tailscale ip -4)." ;;
+  esac
   [ "$(id -u)" -ne 0 ] || die "run this as your own user, not root: agent-board keeps
        its data and SSH keys in your home directory"
 
@@ -311,9 +319,8 @@ UNITFILE
 
   # ---------------------------------------------------------------- check
 
-  local DIAL="$HOST"
-  case "$HOST" in 0.0.0.0|::) DIAL="127.0.0.1" ;; esac
-  local URL="http://$DIAL:$PORT"
+  local URL="http://$HOST:$PORT"
+  case "$HOST" in *:*) URL="http://[$HOST]:$PORT" ;; esac
   if [ "$DRY_RUN" -eq 0 ]; then
     local up=0
     for _ in $(seq 1 30); do

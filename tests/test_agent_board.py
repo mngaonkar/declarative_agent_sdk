@@ -39,7 +39,6 @@ def plane(tmp_path) -> ControlPlane:
     return ControlPlane(
         db_path=str(tmp_path / "api.db"),
         token="t0ken",
-        public_url="http://127.0.0.1:8900",
     )
 
 
@@ -366,10 +365,13 @@ class TestAuth:
         plane = ControlPlane(db_path=str(tmp_path / "open.db"), token="")
         assert TestClient(plane.app).get("/api/state").status_code == 200
 
-    def test_refuses_public_bind_without_a_token(self, tmp_path):
-        plane = ControlPlane(db_path=str(tmp_path / "x.db"), token="")
-        with pytest.raises(RuntimeError, match="refusing to bind"):
-            plane.run(host="0.0.0.0", port=8901)
+    def test_refuses_public_bind_without_a_token(self, tmp_path, monkeypatch):
+        from declarative_agent_sdk.agent_board import board_host
+        monkeypatch.setattr(board_host, "resolve_bind", lambda host: "100.64.0.9")
+        plane = ControlPlane(db_path=str(tmp_path / "x.db"), token="", host="100.64.0.9",
+                             port=8901)
+        with pytest.raises(RuntimeError, match="refusing to listen"):
+            plane.run()
 
 
 class TestChannelApi:

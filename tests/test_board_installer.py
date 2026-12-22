@@ -72,8 +72,7 @@ def test_an_installed_control_plane_installs_agents_from_git(tmp_path, monkeypat
     from declarative_agent_sdk.agent_board.server import ControlPlane
 
     monkeypatch.setattr(server_module, "running_from_checkout", lambda: False)
-    plane = ControlPlane(db_path=str(tmp_path / "c.db"), token="t",
-                         public_url="http://127.0.0.1:8900")
+    plane = ControlPlane(db_path=str(tmp_path / "c.db"), token="t")
     machine = plane.store.add_machine("here", "localhost", is_local=True)
     calls = {}
     monkeypatch.setattr(plane.driver, "create_agent", lambda m, **kw: calls.update(kw) or {

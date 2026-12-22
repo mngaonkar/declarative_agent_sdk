@@ -22,8 +22,7 @@ OTHER = "http://100.83.163.18:8000/files/notes/secret.md"
 
 @pytest.fixture
 def plane(tmp_path) -> ControlPlane:
-    plane = ControlPlane(db_path=str(tmp_path / "t.db"), token="t0ken",
-                         public_url="http://127.0.0.1:8900")
+    plane = ControlPlane(db_path=str(tmp_path / "t.db"), token="t0ken")
     machine = plane.store.add_machine("omarchy", "100.83.163.18")
     plane.store.upsert_agent(machine["id"], {"name": "artist", "url": "http://100.83.163.18:8000/"})
     return plane

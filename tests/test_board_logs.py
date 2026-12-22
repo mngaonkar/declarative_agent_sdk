@@ -14,8 +14,7 @@ AUTH = {"Authorization": "Bearer t0ken"}
 
 @pytest.fixture
 def plane(tmp_path) -> ControlPlane:
-    return ControlPlane(db_path=str(tmp_path / "api.db"), token="t0ken",
-                        public_url="http://127.0.0.1:8900")
+    return ControlPlane(db_path=str(tmp_path / "api.db"), token="t0ken")
 
 
 @pytest.fixture

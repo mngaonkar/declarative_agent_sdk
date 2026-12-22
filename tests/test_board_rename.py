@@ -36,7 +36,7 @@ class TestEnvNames:
 
     def test_the_board_seeds_both_names(self, tmp_path):
         plane = ControlPlane(db_path=str(tmp_path / "c.db"), token="tok",
-                             public_url="http://10.0.0.1:8900")
+                             host="10.0.0.1")
         env = plane.agent_env("coder", "box")
         assert env["AGENT_BOARD_URL"] == env["AGENTS_CONTROL_URL"] == "http://10.0.0.1:8900"
         assert env["AGENT_BOARD_TOKEN"] == env["AGENTS_CONTROL_TOKEN"] == "tok"
