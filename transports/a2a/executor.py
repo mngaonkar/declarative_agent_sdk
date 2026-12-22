@@ -6,7 +6,7 @@ from a2a.types import TaskState
 from declarative_agent_sdk.core.agent_logging import get_logger
 from declarative_agent_sdk.core.utils import remove_think_content
 from declarative_agent_sdk.transports.a2a.base_executor import BaseExecutor
-from declarative_agent_sdk.transports.a2a.utils import _data_part, ResponseType
+from declarative_agent_sdk.transports.a2a.utils import _data_part, ResponseType, THINKING_KEY
 from declarative_agent_sdk.transports.a2a.formatters.response_formatter import ResponseFormatter
 from declarative_agent_sdk.transports.a2a.converter import A2AConverter
 
@@ -81,6 +81,14 @@ class AIAgentExecutor(BaseExecutor):
                 except Exception:
                     logger.exception("Failure sending event response")
                     await self.fail(updater)
+            elif getattr(event, "kind", "") == "thinking":
+                # The model's reasoning, as a data part the board recognises
+                # (THINK-2): a text part would read as progress or, once long,
+                # as the agent talking — and be posted and relayed as such.
+                if not event.text:
+                    continue
+                await updater.start_work(message=updater.new_agent_message(
+                    parts=[_data_part({THINKING_KEY: event.text})]))
             else:
                 """For any other events (like intermediate responses), we can send a TASK_WORKING update to the A2A client to indicate that the agent is still processing."""
                 logger.warning("Received event with no actionable content.")

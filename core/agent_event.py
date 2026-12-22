@@ -77,7 +77,7 @@ class AgentEvent:
     ``kind`` is for SDK-side clarity; transports rely on the ADK-like fields.
     """
 
-    kind: str = "text"  # text | status | tool_approval | error
+    kind: str = "text"  # text | status | thinking | tool_approval | error
     text: str = ""
     is_final: bool = False
     tool_call_id: Optional[str] = None
@@ -141,6 +141,11 @@ class AgentEvent:
         args: Optional[Dict[str, Any]] = None,
     ) -> "AgentEvent":
         return cls.tool_approval(call_id, name, args)
+
+    @classmethod
+    def thinking(cls, text: str) -> "AgentEvent":
+        """The model's reasoning: shown to whoever watches, never an answer."""
+        return cls(kind="thinking", text=text, is_final=False)
 
     @classmethod
     def error(cls, text: str) -> "AgentEvent":

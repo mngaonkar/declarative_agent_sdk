@@ -61,6 +61,8 @@ def _loop_event_to_agent_event(ev: LoopEvent) -> AgentEvent:
         return AgentEvent.final_text(ev.text)
     if ev.kind == "error":
         return AgentEvent.error(ev.text)
+    if ev.kind == "thinking":
+        return AgentEvent.thinking(ev.text)
     return AgentEvent.status(ev.text)
 
 

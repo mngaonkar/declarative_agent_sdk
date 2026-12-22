@@ -125,6 +125,26 @@ or a dict, choosing the runtime from `agent_framework`.
 
 **Interface:** `board_env(name, default="")`.
 
+## `core/build_info.py`
+
+**Does:** says which code this process runs: the SDK version plus, where it can
+be known, the commit it was built from and its uncommitted changes. The version
+alone is pinned in pyproject, so it cannot tell two builds apart.
+
+**Rules:**
+
+- CORE-BUILD-1: `build_info()` reads, in order, `_build_info.py` at the package
+  root (stamped into a working-tree wheel), pip's `direct_url.json` (a git
+  install's commit), then the git checkout it runs from. It is read once per
+  process, and an unknown answer is a missing field, never an error.
+- CORE-BUILD-2: `source_info(root)` fingerprints uncommitted changes (the
+  tracked diff plus untracked files), so two builds from one commit with
+  different edits differ, and the same edits give the same fingerprint.
+- CORE-BUILD-3: `stamp(root)` writes `_build_info.py` for a wheel about to be
+  built; the builder removes it afterwards and git ignores it.
+
+**Interface:** `build_info()`, `source_info(root)`, `stamp(root)`, `label(info)`.
+
 ## `core/agent_registry.py`
 
 **Does:** `AgentRegistry`: a process-wide name → agent map, with categories

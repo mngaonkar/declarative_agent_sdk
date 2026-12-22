@@ -116,7 +116,7 @@ CREATE TABLE IF NOT EXISTS channel_members (
 CREATE TABLE IF NOT EXISTS messages (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     channel_id  INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-    sender_kind TEXT NOT NULL,            -- human | agent | system
+    sender_kind TEXT NOT NULL,            -- human | agent | system | thinking
     sender      TEXT NOT NULL,
     target      TEXT NOT NULL DEFAULT '', -- set for a directed peer message
     text        TEXT NOT NULL,
@@ -879,10 +879,17 @@ class Store:
             args.extend(self.OPEN_JOB_STATES)
         return self._rows(sql + " ORDER BY id DESC LIMIT ?", (*args, limit))
 
-    def messages(self, channel_id: int, limit: int = 200, after_id: int = 0) -> List[Dict[str, Any]]:
+    def messages(self, channel_id: int, limit: int = 200, after_id: int = 0,
+                 thinking: bool = False) -> List[Dict[str, Any]]:
+        """
+        A channel's messages, oldest first. An agent's reasoning ("thinking"
+        rows, THINK-3) only when asked: it is for people watching, and nothing
+        that builds a prompt asks for it.
+        """
         rows = self._rows(
             "SELECT * FROM messages WHERE channel_id = ? AND id > ? "
-            "ORDER BY id DESC LIMIT ?",
+            + ("" if thinking else "AND sender_kind != 'thinking' ")
+            + "ORDER BY id DESC LIMIT ?",
             (channel_id, after_id, limit),
         )
         return list(reversed(rows))

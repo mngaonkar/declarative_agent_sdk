@@ -100,6 +100,10 @@ class LeanLLMClient:
         self.retry_malformed_tool_calls = retry_malformed_tool_calls
         self._token_key = "max_tokens"
         self._send_temperature = temperature is not None
+        # Gemini's OpenAI-compatible API leaves its thoughts out unless asked;
+        # asked, it returns them in <thought> tags, which the loop shows and
+        # keeps out of the history (THINK-1).
+        self._ask_thoughts = "generativelanguage.googleapis.com" in self.base_url
 
     def _payload(
         self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]]
@@ -112,12 +116,19 @@ class LeanLLMClient:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        if self._ask_thoughts:
+            payload["extra_body"] = {"google": {"thinking_config": {"include_thoughts": True}}}
         return payload
 
     def _adapt(self, detail: str) -> bool:
         if "max_completion_tokens" in detail and self._token_key == "max_tokens":
             self._token_key = "max_completion_tokens"
             logger.info(f"[llm] switching to max_completion_tokens for {self.model}")
+            return True
+        if self._ask_thoughts and ("extra_body" in detail or "thinking" in detail
+                                   or "include_thoughts" in detail):
+            self._ask_thoughts = False
+            logger.info(f"[llm] {self.model} rejects include_thoughts; not asking for them")
             return True
         if "'temperature'" in detail and self._send_temperature:
             self._send_temperature = False

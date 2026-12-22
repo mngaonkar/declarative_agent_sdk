@@ -532,6 +532,10 @@ td.agent-name.tinted { font-weight: 600; }
 .job-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .job-request { font-size: 13px; }
 .job-status { font-family: var(--mono); font-size: 11px; white-space: pre-wrap; }
+.job-now { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
+  background: var(--bg-2, rgba(127,127,127,.08)); border-radius: var(--radius); padding: 4px 8px; }
+.job-now .job-status { font-size: 12px; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.job-now-label { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; opacity: .6; }
 .job .btns { display: flex; gap: 6px; align-items: center; }
 .job-toggle { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 #toast.sticky { cursor: pointer; user-select: text; white-space: pre-wrap; max-width: min(720px, 92vw); }
@@ -571,3 +575,20 @@ td.agent-name.tinted { font-weight: 600; }
 
 /* An agent on a model entry: the entry's fields are not shown (AC-UI-MODELS-3). */
 .form label.by-entry { display: none !important; }
+
+/* An agent's reasoning (THINK-4), shown only with "Show thinking". */
+.msg.thinking { color: var(--dim); }
+.msg.thinking .who { opacity: .75; }
+.msg.thinking details { flex: 1; min-width: 0; }
+.msg.thinking summary {
+  cursor: pointer; font-style: italic; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.msg.thinking .thinking-body {
+  margin: 4px 0 2px; padding: 6px 10px; border-left: 2px solid var(--line);
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px;
+  max-height: 40vh; overflow-y: auto;
+}
+.head-field.check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.head-field.check input { width: auto; margin: 0; }
+.head-field[hidden] { display: none; }

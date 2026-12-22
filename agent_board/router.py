@@ -40,6 +40,7 @@ from a2a.types import TaskState
 from declarative_agent_sdk.core.agent_logging import get_logger
 from declarative_agent_sdk.tools.tool_registry import ToolRegistry
 from declarative_agent_sdk.transports.a2a.client import AIAgentClient
+from declarative_agent_sdk.transports.a2a.utils import THINKING_KEY
 from declarative_agent_sdk.agent_board.store import Store
 
 
@@ -644,6 +645,11 @@ class ChannelRouter:
         # button that answers nothing.
         raised: List[PendingApproval] = []
         last_status = ""
+        # THINK-2: reasoning updates already shown, by A2A message id. A
+        # resumed job marks what is there as seen: a previous board process
+        # may have posted it already.
+        thought: Set[str] = set()
+        quiet_thoughts = bool(resume_job)
         posted: Set[str] = set()
         contacted: Set[str] = set()
         # Read once for the status/message decision; relay() re-reads, so a
@@ -658,7 +664,8 @@ class ChannelRouter:
         loop = asyncio.get_running_loop()
         try:
             if resume_job:
-                task = await client.get_task(str(resume_job["task_id"]))
+                task = await client.get_task(str(resume_job["task_id"]),
+                                             history_length=THINKING_HISTORY)
             else:
                 task = await client.submit(prompt, context_id)
                 job = self.store.add_job(
@@ -677,6 +684,8 @@ class ChannelRouter:
             while True:
                 state = task.status.state
                 parts = list(task.status.message.parts)
+                self._post_thinking(channel_id, name, task, thought, quiet=quiet_thoughts)
+                quiet_thoughts = False
 
                 if state == TaskState.TASK_STATE_COMPLETED:
                     answer = _part_text(parts) or _artifact_text(task)
@@ -742,6 +751,8 @@ class ChannelRouter:
                 if status and status != last_status:
                     last_status = status
                     self.store.update_job(job_id, status=status)
+                    # The Jobs window shows the current step; tell it.
+                    self._publish_jobs(channel_id)
                     if self._is_agent_talking(status, members):
                         await self._post_agent_text(
                             channel_id, name, status, depth, posted, relayed=contacted)
@@ -779,7 +790,7 @@ class ChannelRouter:
                 if not background:
                     delay = min(delay * 1.4, max_interval)
                 try:
-                    task = await client.get_task(task.id)
+                    task = await client.get_task(task.id, history_length=THINKING_HISTORY)
                 except Exception as exc:  # noqa: BLE001
                     if _task_not_found(exc):
                         # ROUTER-JOB-3: the agent keeps tasks in memory only.
@@ -795,6 +806,7 @@ class ChannelRouter:
                     # A restarting agent is unreachable for a while; keep trying.
                     self.store.update_job(
                         job_id, status=f"could not reach the agent: {type(exc).__name__}")
+                    self._publish_jobs(channel_id)
 
         except asyncio.CancelledError:
             if job is not None:
@@ -910,6 +922,25 @@ class ChannelRouter:
             logger.info(f"jobs: following {resumed} job(s) again after a restart")
         return resumed
 
+    def _post_thinking(self, channel_id: int, name: str, task: Any,
+                       seen: Set[str], quiet: bool = False) -> None:
+        """
+        Post the agent's reasoning updates not posted yet, as "thinking" rows
+        (THINK-2). They are read from the task's recent history as well as its
+        current status, so one between two polls is not missed. Never relayed,
+        never put in a prompt (THINK-3).
+        """
+        status = getattr(getattr(task, "status", None), "message", None)
+        messages = list(getattr(task, "history", None) or []) + ([status] if status else [])
+        for message in messages:
+            text = _thinking_text(getattr(message, "parts", None))
+            key = getattr(message, "message_id", "") or text[:200]
+            if not text or key in seen:
+                continue
+            seen.add(key)
+            if not quiet:
+                self._post(channel_id, "thinking", name, text[:THINKING_MAX_CHARS])
+
     # Longer than this and a WORKING update is the agent talking, not a
     # progress note. "Calling tools: web_request" is 30 characters; an outline
     # is thousands.
@@ -934,6 +965,10 @@ class ChannelRouter:
         tool chatter into messages.
         """
         body = (text or "").strip()
+        # A runtime progress line is never speech, whatever it quotes: "Running
+        # tool: run_shell — git log --author=@reviewer" must not hand off.
+        if body.startswith(PROGRESS_PREFIXES):
+            return False
         if len(body) >= self.SUBSTANTIVE_CHARS:
             return True
         return any(
@@ -1185,6 +1220,31 @@ def _artifact_text(task) -> str:
             if getattr(part, "text", ""):
                 chunks.append(part.text)
     return "\n".join(chunks).strip()
+
+
+# Recent task messages read on each poll, for reasoning updates (THINK-2).
+THINKING_HISTORY = 40
+THINKING_MAX_CHARS = 20_000
+
+
+# Status lines the agent runtimes write about their own progress (the lean
+# loop; transports/discord/server.py keeps the same list).
+PROGRESS_PREFIXES = (
+    "Calling tools:", "Running tool:", "Denied tool:", "Step failed",
+    "Waiting for the model", "Working…", "Working...",
+)
+
+
+def _thinking_text(parts) -> str:
+    """The reasoning in a WORKING update's data part (transports/a2a/executor.py)."""
+    for part in parts or []:
+        has_field = getattr(part, "HasField", None)
+        if not callable(has_field) or not has_field("data"):
+            continue
+        data = MessageToDict(part.data)
+        if isinstance(data, dict) and isinstance(data.get(THINKING_KEY), str):
+            return data[THINKING_KEY].strip()
+    return ""
 
 
 def _part_text(parts) -> str:
