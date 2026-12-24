@@ -389,6 +389,7 @@ def cmd_control(args: argparse.Namespace) -> int:
             token=args.token if args.token is not None else None,
             host=args.host,
             port=args.port,
+            listen=args.listen,
         )
         bind_ip = plane.bind_ip()
     except (ValueError, RuntimeError) as exc:
@@ -452,6 +453,11 @@ def build_parser() -> argparse.ArgumentParser:
                                   "listens on and that agents are told to call back on "
                                   "(default: 127.0.0.1, this machine only). Not 0.0.0.0. "
                                   "Anything but loopback requires AGENT_BOARD_TOKEN.")
+    control_cmd.add_argument("--listen", default=None,
+                             help="Listen on this IP instead of the one --host resolves to, "
+                                  "for when --host is not an address of this machine, as in "
+                                  "a container (0.0.0.0 allowed here). Agents are still told "
+                                  "--host. Anything but loopback requires AGENT_BOARD_TOKEN.")
     control_cmd.add_argument("--port", type=int, default=8900, help="Port (default: 8900)")
     control_cmd.add_argument("--db", default=None,
                              help="SQLite store (default: ~/.agent-board/control.db, or "

@@ -1,0 +1,33 @@
+# agent-board on a Docker host. Settings come from .env beside this file
+# (copy env.example); see README.md.
+name: agent-board
+
+services:
+  board:
+    build:
+      context: ../../..
+      dockerfile: packaging/docker/agent-board/Dockerfile
+    image: agent-board:latest
+    restart: unless-stopped
+    environment:
+      AGENT_BOARD_TOKEN: ${AGENT_BOARD_TOKEN:?set AGENT_BOARD_TOKEN in .env}
+    # --host is what agents are told to call back on, the Docker host's own
+    # name; the container listens on every interface of its own (--listen),
+    # and only the port published below is reachable.
+    command:
+      - board
+      - --host
+      - ${AGENT_BOARD_HOST:?set AGENT_BOARD_HOST in .env}
+      - --listen
+      - 0.0.0.0
+      - --port
+      - "8900"
+    ports:
+      # Publish on the address AGENT_BOARD_HOST resolves to (the Tailscale IP),
+      # not every interface of the host.
+      - "${AGENT_BOARD_PUBLISH_IP:?set AGENT_BOARD_PUBLISH_IP in .env}:8900:8900"
+    volumes:
+      - data:/home/board/.agent-board
+
+volumes:
+  data:

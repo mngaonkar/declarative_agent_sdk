@@ -68,6 +68,54 @@ class TestHost:
             plane.run()
 
 
+class TestListen:
+    """--listen: listen here, still tell agents --host (a board in a container)."""
+
+    def test_listen_splits_the_bind_from_what_agents_are_told(self, tmp_path):
+        plane = ControlPlane(db_path=str(tmp_path / "a.db"), token="t",
+                             host="imac.tail1234.ts.net", listen="0.0.0.0")
+        assert plane.bind_ip() == "0.0.0.0"
+        assert plane.agent_env("coder")["AGENT_BOARD_URL"] == "http://imac.tail1234.ts.net:8900"
+
+    def test_host_is_not_resolved_when_listen_is_given(self, tmp_path, monkeypatch):
+        def boom(host):
+            raise AssertionError("resolve_bind called")
+        monkeypatch.setattr(board_host, "resolve_bind", boom)
+        plane = ControlPlane(db_path=str(tmp_path / "a.db"), token="t",
+                             host="elsewhere.example", listen="127.0.0.1")
+        assert plane.bind_ip() == "127.0.0.1"
+
+    def test_host_must_still_be_an_address_agents_can_dial(self, tmp_path):
+        with pytest.raises(ValueError, match="every interface"):
+            ControlPlane(db_path=str(tmp_path / "a.db"), token="t",
+                         host="0.0.0.0", listen="0.0.0.0")
+
+    @pytest.mark.parametrize("listen", ["imac.example", "not-an-ip"])
+    def test_listen_must_be_an_ip(self, tmp_path, listen):
+        with pytest.raises(ValueError, match="not an IP address"):
+            ControlPlane(db_path=str(tmp_path / "a.db"), token="t",
+                         host="board.example", listen=listen)
+
+    def test_listen_on_an_address_not_here_is_refused(self, tmp_path):
+        with pytest.raises(ValueError, match="not an address of this machine"):
+            ControlPlane(db_path=str(tmp_path / "a.db"), token="t",
+                         host="board.example", listen="203.0.113.9")
+
+    def test_every_interface_without_a_token_is_refused(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("AGENT_BOARD_TOKEN", raising=False)
+        monkeypatch.delenv("AGENTS_CONTROL_TOKEN", raising=False)
+        plane = ControlPlane(db_path=str(tmp_path / "a.db"), token="",
+                             host="board.example", listen="0.0.0.0")
+        with pytest.raises(RuntimeError, match="without a token"):
+            plane.run()
+
+    def test_cli_passes_listen_through(self):
+        from declarative_agent_sdk.cli.main import build_parser
+        args = build_parser().parse_args(
+            ["board", "--host", "imac.example", "--listen", "0.0.0.0"])
+        assert args.listen == "0.0.0.0" and args.host == "imac.example"
+
+
 class TestRemoteAgentsNeedAReachableBoard:
     @pytest.fixture
     def plane(self, tmp_path, monkeypatch):

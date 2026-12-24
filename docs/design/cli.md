@@ -25,7 +25,8 @@ which would hide the `cli.main` submodule.
   `--prefix` (default `!ask `), `--activity`, `--embed`, `--log-level`.
 - CLI-2: `control` runs agent-board. Options: `--host` (default
   `127.0.0.1`; the address it listens on and gives agents, AC-HOST-1),
-  `--port` (default 8900), `--db` (default `~/.agent-board/control.db`),
+  `--listen` (an IP to listen on instead, when `--host` is not this machine's,
+  as in a container; AC-HOST-4), `--port` (default 8900), `--db` (default `~/.agent-board/control.db`),
   `--token`, `--log-level`. A `--host` it cannot use exits with status 2 before
   anything starts, saying why.
 - CLI-3: `version` prints the SDK version (CORE-VER-1).
