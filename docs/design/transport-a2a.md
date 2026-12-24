@@ -20,7 +20,8 @@ Code: `transports/__init__.py`, `transports/a2a/`.
 **Rules:**
 
 - A2A-SERVER-1: Routes: the agent card at `/.well-known/agent-card.json`, the
-  JSON-RPC endpoint, `GET /context` (how big the agent's history is),
+  JSON-RPC endpoint, `GET /context` (how big the agent's history is, plus
+  the SDK build it runs as `sdk`, CORE-BUILD-1),
   `DELETE /context?session=…` (forget one or all histories), and
   `GET /files/{path}` (workspace files, CORE-SHARE-1), and `GET /mcp` (the
   agent's MCP servers, MCP-LIFE-5; an empty list when it has none).
@@ -32,7 +33,8 @@ Code: `transports/__init__.py`, `transports/a2a/`.
 - A2A-SERVER-4: `/files/` answers with the file inline, `Cache-Control:
   no-store` and `nosniff`. Errors are JSON with the reason and never echo the
   requested path.
-- A2A-SERVER-5: `/context` answers 501 for a runtime that keeps no history.
+- A2A-SERVER-5: For a runtime that reports no history, `GET /context` answers
+  `supported: false` (with `sdk`), and `DELETE /context` answers 501.
 - A2A-SERVER-7: tasks/cancel is supported: the executor records the task as
   cancelled, and the A2A server then cancels the coroutine running it. A
   model call already under way finishes first; the turn stops at its next
@@ -61,11 +63,16 @@ events into task updates.
 
 **Rules:**
 
-- A2A-EXEC-2: `status` events → WORKING updates with the text.
+- A2A-EXEC-2: `status` events → WORKING updates with the text. A `thinking`
+  event → a WORKING update whose only part is a data part
+  `{"agent_thinking": text}` (`THINKING_KEY`), so the board can tell
+  reasoning from progress and speech (THINK-2).
 - A2A-EXEC-3: A `tool_approval` event → INPUT_REQUIRED, carrying the function
   call id, name and arguments, so the caller can approve.
-- A2A-EXEC-4: The final answer → an artifact and COMPLETED. An `error` event
-  → FAILED.
+- A2A-EXEC-4: The final answer → COMPLETED, its text (with `<think>` blocks
+  removed) in the status message, shaped by the formatter. An `error` event is
+  final too, so it also completes the task, with the error as the text; only
+  an exception in the executor fails it (A2A-EXEC-1).
 - A2A-EXEC-5: An incoming tool-approval answer resumes the paused turn
   (LEAN-AGENT-6, ADK-3, DEEP-5).
 
@@ -91,7 +98,8 @@ events into task updates.
 ## `transports/a2a/utils.py`
 
 **Does:** `create_agent_card(name, description, skills, url, …)` builds the
-`AgentCard`; default input/output modes are text.
+`AgentCard` (its `version` is the SDK version); default input/output modes
+are text. Also `THINKING_KEY` (A2A-EXEC-2) and `_data_part`.
 
 ## `transports/a2a/formatters/__init__.py`
 

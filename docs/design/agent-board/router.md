@@ -26,10 +26,18 @@ switch, and streams everything to browsers through `EventBus` (SSE).
   poll every `poll_interval_seconds` (growing to `poll_max_interval_seconds`)
   until the task finishes or `agent_timeout_seconds` (default 1800) runs out —
   which ends the channel's wait, not the job (ROUTER-JOB-2).
-- ROUTER-TURN-2: Status updates show as "working" on the board. Updates long
-  enough to be the agent talking (plans, hand-offs) are posted as its
-  messages, once each, and their mentions are relayed. The final answer is
-  posted unless it repeats what was already posted.
+- ROUTER-TURN-2: Status updates show as "working" on the board. Updates that
+  are the agent talking — at least `SUBSTANTIVE_CHARS` (280) long, or
+  addressing a channel member — are posted as its messages, once each, and
+  their mentions are relayed. The final answer is posted unless it repeats
+  what was already posted.
+- ROUTER-TURN-5: A runtime progress line (`PROGRESS_PREFIXES`: "Calling
+  tools:", "Running tool:", "Denied tool:", "Step failed", "Waiting for the
+  model", "Working…") is never the agent talking, whatever it quotes: a
+  command containing `@name` must not hand off.
+- ROUTER-TURN-6: The agent's reasoning arrives as a marked data part, not
+  text, and is handled by THINK-2 ([thinking.md](thinking.md)): stored as a
+  `thinking` row, never posted as speech or relayed.
 - ROUTER-TURN-3: A failed or timed-out turn posts a system message that says
   what to do (for example, which timeout to raise), not just the error.
 - ROUTER-TURN-4: `working()` reports which agents are mid-turn in which
@@ -103,7 +111,9 @@ switch, and streams everything to browsers through `EventBus` (SSE).
 
 - ROUTER-JOB-1: Every turn is a job, recorded when its task is submitted:
   agent, A2A task and context ids, the message that started it, its first
-  words, state, and the agent's last progress line. States: `working`,
+  words, state, and the agent's last progress line. Each change of that line
+  is recorded and pushed to browsers at once (a `jobs` event), so the Jobs
+  window shows the step under way. States: `working`,
   `background`, `input` (waiting for an approval), then `completed`,
   `failed`, `canceled`, `lost`, `stopped` or `expired`.
 - ROUTER-JOB-2: When `agent_timeout_seconds` runs out, the channel is told

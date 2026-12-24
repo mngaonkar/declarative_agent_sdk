@@ -18,7 +18,7 @@ User guide: [../../agent-board.md](../../agent-board.md).
 | `agent_board/store.py` | [store.md](store.md) |
 | `agent_board/machines.py` | [machines.md](machines.md) |
 | `agent_board/router.py` | [router.md](router.md) |
-| `agent_board/server.py` | [server.md](server.md) |
+| `agent_board/server.py`, `board_host.py` | [server.md](server.md) |
 | `agent_board/config.py`, `catalog.py`, `metrics.py`, `logbook.py` | [support.md](support.md) |
 | `agent_board/model_entries.py`, `vault.py` | [models.md](models.md) |
 | model thinking (router, store, page, lean loop) | [thinking.md](thinking.md) |
@@ -37,8 +37,9 @@ agent ──send_to_agent / list_agents──> server.py /api/board/say, /api/pe
 ## Rules that hold across the service
 
 - AC-1: Security posture: the board can run shell commands on every registered
-  machine. It binds `127.0.0.1` by default and refuses any other bind without
-  `AGENT_BOARD_TOKEN`.
+  machine. It listens on `127.0.0.1` by default and refuses any other address
+  without `AGENT_BOARD_TOKEN`. Where it listens is also the address agents
+  call back on (AC-HOST-1), so it is one address, never `0.0.0.0`.
 - AC-2: An agent is addressed as `<agent>.<machine>` (its *qualified* name).
   Names are unique per machine, not globally. A bare name works when only one
   agent has it.

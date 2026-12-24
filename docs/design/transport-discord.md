@@ -30,9 +30,11 @@ the agent produced.
 **Rules — while it works:**
 
 - DISCORD-4: With `show_working_updates`, one status message is posted and
-  edited as the agent works. `show_thinking` adds the model's plan text.
-  With `keep_thinking`, that message stays as a frozen record when the answer
-  arrives; otherwise it is deleted.
+  edited as the agent works: the latest runtime progress line ("⏳ Calling
+  tools: …", "Running tool: …", "Waiting for the model …"; `_TOOL_STATUS_PREFIXES`)
+  and, with `show_thinking`, the model's plan text and reasoning (`thinking`
+  events, THINK-1) as a "💭" block. With `keep_thinking`, that message stays
+  as a frozen record when the answer arrives; otherwise it is deleted.
 - DISCORD-5: A tool-approval event posts a prompt naming the tool and its
   arguments. ✅ or a reply like `yes`/`ok`/`go` approves; ❌ or
   `no`/`cancel`/`stop` denies. No answer within `tool_confirmation_timeout`
