@@ -1,136 +1,81 @@
-# A2UI Contact Sample
+# A2UI web client
 
-> Files for this page: [`a2ui/`](../a2ui/)
+> Files: [`a2ui/`](../a2ui/) · Design: [design/a2ui.md](design/a2ui.md)
 
-A UI component for generating and visualizing A2UI (Agent-to-User Interface) contact responses.
+A browser client (Lit + Vite, TypeScript) that chats with one A2A agent and
+renders **A2UI** replies: structured UI the agent sends as data parts instead
+of plain text. The agent must answer with `A2UIResponseFormatter`
+([design/transport-a2a.md](design/transport-a2a.md)); with the default text
+formatter you only get text. It started as Google's A2UI "contact" sample (its
+package is still named `@a2ui/contact`) and is not part of the wheel.
 
-## Prerequisites
+agent-board does not use it: the board has its own page. This client is for
+agents built to return UI.
 
-- [Node.js](https://nodejs.org/en) (v18 or higher recommended)
-- npm (comes with Node.js)
-- **A2UI Repository** - Clone the A2UI repository at `../../../A2UI/` (relative to this directory)
-  ```bash
-  # From the google-adk-samples root directory
-  cd ../..
-  git clone https://github.com/google/A2UI.git
-  ```
-  
-  The A2UI repository should contain these renderers:
-  - `angular/`
-  - `flutter/`
-  - `lit/`
-  - `markdown/`
-  - `react/`
-  - `web_core/`
-  
-  **Build Required Renderers** - This sample requires the Lit and Markdown renderers to be built:
-  ```bash
-  # Build Lit renderer
-  cd A2UI/renderers/lit
-  npm install
-  npm run build
-  
-  # Build Markdown renderer
-  cd ../markdown/markdown-it
-  npm install
-  npm run build
-  
-  # Return to the a2ui sample directory
-  cd ../../../../google-adk-samples/declarative_agent_sdk/a2ui
-  ```
+## Set up
 
-## Installation
+It builds against the A2UI renderers in Google's repository, which
+`package.json` expects at `../../../A2UI` relative to `a2ui/` — that is, two
+levels above this repository's root (for `~/code/declarative_agent_sdk`, at
+`~/A2UI`):
 
 ```bash
+git clone https://github.com/google/A2UI.git ~/A2UI      # adjust to your layout
+cd ~/A2UI/renderers/lit && npm install && npm run build
+cd ~/A2UI/renderers/markdown/markdown-it && npm install && npm run build
+```
+
+Then install the client:
+
+```bash
+cd a2ui
 npm install
 ```
 
-## Running the Development Server
+## Run
 
 ```bash
-npm run dev
+VITE_AGENT_URL=http://<agent-host>:<port> npm run dev
+# → http://localhost:5173
 ```
 
-The dev server will start and display the local URL (typically http://localhost:5173/, but may use a different port if 5173 is already in use).
+The page never calls the agent itself: it posts to `/a2a` on the dev server,
+and the Vite middleware (`middleware/a2a.ts`) forwards to `VITE_AGENT_URL`
+(default `http://host.docker.internal:10004`, for the Docker setup).
 
-## Dependencies
+## Custom components
 
-This sample uses the following key dependencies:
+Components live in [`a2ui/ui/custom-components/`](../a2ui/ui/custom-components/)
+and are registered in `register-components.ts`, which the app calls at start:
 
-- **@a2ui/lit** - Lit-based renderer for A2UI components
-- **@a2ui/markdown-it** - Markdown rendering support
-- **@modelcontextprotocol/ext-apps** - MCP (Model Context Protocol) Apps integration
+| Name in A2UI JSON | File | What |
+|---|---|---|
+| `OrgChart` | `org-chart.ts` | an organisation chart |
+| `TextField` | `premium-text-field.ts` | overrides the standard text field |
+| `McpApp` | `mcp-apps-component.ts` | hosts an MCP app |
+| `WebFrame` | `web-frame.ts` | an embedded web page |
 
-All dependencies are installed via npm and don't require manual building.
+To add one:
 
-## Configuration
+1. Write a Lit element in that folder.
+2. Register it in `registerContactComponents()` with
+   `componentRegistry.register("<Name>", <Class>, "<tag-name>", <schema>)`.
+   The schema describes its properties, so the agent's JSON can be checked.
+   Registering under a standard name (`TextField`) replaces the standard
+   component.
+3. Have the agent emit `"<Name>"` in its A2UI reply.
 
-The project uses Vite for development and building. Configuration can be found in `vite.config.ts`.
+## Test pages
 
-### Using Local A2UI Development
+With `npm run dev` running:
 
-If you have the A2UI repository cloned locally and want to use it for development, you can uncomment the aliases in `vite.config.ts`:
+- `http://localhost:5173/ui/custom-components/test/org-chart-test.html` —
+  renders `OrgChart`;
+- `http://localhost:5173/ui/custom-components/test/override-test.html` —
+  checks that the `TextField` override is used.
 
-```typescript
-alias: {
-  "@a2ui/markdown-it": resolve(__dirname, "../../../../renderers/markdown/markdown-it/dist/src/markdown.js"),
-  // ... other aliases
-}
-```
+## In Docker
 
-**Note:** The required renderers should already be built if you followed the Prerequisites section. If not, build them first:
-```bash
-# Build Lit renderer
-cd ../../../A2UI/renderers/lit
-npm install
-npm run build
-
-# Build Markdown renderer
-cd ../markdown/markdown-it
-npm install
-npm run build
-```
-
-### Troubleshooting
-
-If you encounter module resolution errors:
-
-1. **Clear Vite cache:**
-   ```bash
-   rm -rf node_modules/.vite
-   ```
-
-2. **Reinstall dependencies:**
-   ```bash
-   rm -rf node_modules package-lock.json
-   npm install
-   ```
-
-3. **Check for broken symlinks:**
-   ```bash
-   ls -la node_modules/@a2ui/
-   ```
-
-## Project Structure
-
-- `main.ts` - Main chat interface component
-- `ui/` - UI components and styles
-- `middleware/` - Server middleware
-- `vite.config.ts` - Vite configuration
-- `index.html` - Entry HTML file
-
-## Building for Production
-
-```bash
-npm run build
-```
-
-The built files will be output to the `dist/` directory.
-
-## Available Scripts
-
-- `npm run dev` - Start development server
-- `npm run build` - Build for production
-- `npm run serve` - Run the build via Wireit
-- `npm run format` - Format code with Prettier
-- `npm run format:check` - Check code formatting
+`run_ui.sh` starts the dev server inside the `declarative-agent` image. The
+image is not currently maintained (see [design/deploy.md](design/deploy.md));
+running it locally as above is the supported way.

@@ -5,22 +5,21 @@ install it. Everything else is here; the SDK itself starts at [sdk.md](sdk.md).
 
 ## Design spec
 
-[design/](design/README.md) — what every source file does, in plain English,
-as numbered rules. Start here before changing code; edit the spec with the
-code, and paste its sections into prompts for code changes.
+[design/README.md](design/README.md) is the main design document: how the
+SDK and agent-board fit together, the key flows and the rules that cut
+across them. It links to a sub-spec per area that says what every source
+file does, as numbered rules. Start there before changing code; edit the
+spec with the code, and paste its sections into prompts for code changes.
 
 ## Guides
 
 | Page | Contents |
 |---|---|
 | [sdk.md](sdk.md) | The SDK: install as a library, quick start, agent YAML, tools, Discord, A2A, development |
-| [architecture.md](architecture.md) | Runtimes, events, Discord images, package map |
+| [sdk-api.md](sdk-api.md) | SDK API reference: every exported class and function |
 | [agent-board.md](agent-board.md) | agent-board: machines, the board, peer chat, kill switch |
-| [deployment.md](deployment.md) | Running agents in the background under supervisord (`install.sh`) |
-| [docker.md](docker.md) | The container image and its mounts |
-| [a2ui.md](a2ui.md) | The A2UI web client |
-| [a2ui-custom-components.md](a2ui-custom-components.md) | Custom A2UI components |
-| [a2ui-custom-components-tests.md](a2ui-custom-components-tests.md) | Manual test pages for those components |
+| [deployment.md](deployment.md) | Installing agents by hand: the self-contained installer and supervisord (`install.sh`) |
+| [a2ui.md](a2ui.md) | The A2UI web client: setup, custom components, test pages |
 
 ## Examples
 
@@ -36,4 +35,3 @@ Each page goes with a folder under [`examples/`](../examples/).
 | [examples/discord_bot.md](examples/discord_bot.md) | A Discord bot |
 | [examples/llm_wiki.md](examples/llm_wiki.md) | A wiki kept by an agent |
 | [examples/workflow.md](examples/workflow.md) | A multi-agent workflow |
-| [examples/docker.md](examples/docker.md) | Running an example in Docker |

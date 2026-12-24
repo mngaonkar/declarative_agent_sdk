@@ -1,7 +1,10 @@
 # Creating A2A agents as background services
 
-`install.sh` creates a lean A2A agent and runs it as a supervised background
-process, from command-line flags alone. It is built to be called by something
+`packaging/deploy/install.sh` creates an A2A agent (lean by default; `--framework
+adk|deepagent` for the others) and runs it as a supervised background process,
+from command-line flags alone. agent-board runs this script for you over SSH
+when you create an agent on the Agents page ([agent-board.md](agent-board.md));
+this page is for running it by hand or from another program. It is built to be called by something
 else — an orchestrating agent provisioning sub-agents — so it is
 non-interactive, it never prompts, and with `--json` it prints one result
 object on stdout.
@@ -18,9 +21,12 @@ repository checkout involved, so the script can be downloaded on its own.
 ./uninstall.sh --name coder --purge
 ```
 
-Requires [uv](https://astral.sh/uv). That is not a preference: pip cannot
-resolve this dependency set at all, exiting with `resolution-too-deep` after
-several minutes.
+An install depends on nothing on the machine but `bash` and `curl` or `wget`.
+It downloads its own pinned [uv](https://astral.sh/uv) into `<root>/.uv` and
+its own Python 3.14 into `<root>/python`, and uses only those, ignoring any uv
+or Python already installed, so the result is the same on every machine. (uv
+rather than pip because pip cannot resolve this dependency set at all: it exits
+with `resolution-too-deep` after several minutes.)
 
 ## supervisord runs the agents
 
@@ -124,8 +130,9 @@ Progress narration goes to **stderr**; stdout carries only the JSON. The object
 holds `name`, `prefix`, `bind_host`, `advertise_host`, `port`, `url`,
 `agent_card`, `framework`, `provider`, `model`, `service_kind` (`supervisor`),
 `service_id` (the program name), `service_state`, `supervisor_conf`,
-`supervisorctl`, `sdk_version`, `sdk_source`, `run_command`,
-`uninstall_command`, `ready` and `problems`.
+`supervisorctl`, `sdk_version`, `sdk_source`, `python` (the private runtime),
+`run_command`, `uninstall_command`, `ready`, `problems` and `warnings`
+(things that did not stop the install, such as the macOS firewall below).
 
 `url` and `agent_card` are what a client should dial. They are built from
 `advertise_host`, never from `bind_host`, because the default bind of `0.0.0.0`
@@ -171,12 +178,14 @@ what it demands follows the config's provider instead of a name hardcoded here.
   skills/           empty; drop SKILL.md directories in to add capabilities
   workspace/        where the agent's own file tools write
   logs/             stdout and stderr, rotated at 10MB x3
-  .venv/            the SDK, installed from --source
+  .venv/            the SDK, installed from --source, on the private Python
 ```
 
 `--source git` (default) builds from the repository at `--ref`, so a sub-agent
 can track an unreleased fix. `--source release` installs the prebuilt wheel for
-`--version`, which is faster and needs no build toolchain.
+`--version`, which is faster and needs no build toolchain. `--source wheel
+--wheel FILE` installs a wheel already on the machine — how the board installs
+code from your working tree that is not pushed anywhere.
 
 `run_server.py` is generated rather than shipped because `declarative-agent
 a2a` is deliberately not wired up — `cli/main.py` returns 2 and says to use
@@ -212,7 +221,7 @@ orchestrator does not have to reconstruct it.
 | Port already bound by something else | nothing | the server exits non-zero, supervisord retries three times into the same conflict, then `FATAL` |
 | supervisord itself dying, or a reboot | the one `--enable-at-boot` entry | everything comes back together |
 
-## Three gotchas
+## Gotchas
 
 **An externally bound agent is unauthenticated.** The default `--host 0.0.0.0`
 is what makes a sub-agent reachable from other machines, but the A2A endpoint
@@ -238,6 +247,16 @@ commands the agent runs inherit the normal environment of the user supervisord
 runs as. `stopasgroup`/`killasgroup` are set, so a stop still takes the agent's
 children with it. If that trade matters, run supervisord under a confined
 account.
+
+**On macOS with the firewall on, other machines may not reach the agent.**
+The firewall allows programs, not ports. The installer allows the agent's
+private Python when it can (as root or with password-less sudo); otherwise the
+`warnings` entry gives the command to run. Even when allowed, the firewall can
+fail to identify the downloaded, ad-hoc-signed Python and keep dropping
+connections from other machines, while the agent answers fine on its own
+machine. That is an open issue (see DEPLOY-INST-16 in
+[design/deploy.md](design/deploy.md)); turning the firewall off on that Mac is
+the reliable workaround for now.
 
 **The unix socket path is capped at about 104 bytes.** A deep agents root makes
 supervisord fail at bind time with `AF_UNIX path too long`. The installer

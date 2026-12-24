@@ -41,7 +41,10 @@ supervisord. A thin wrapper over [install.sh](../deploy.md).
   shipping), and sends it to the machine. `git` installs from the
   repository, optionally at `sdk_ref`. An installed control plane has no
   working tree: building a local wheel there fails with a message to use
-  `git`.
+  `git`. Before building, it writes `_build_info.py` (the commit, whether there
+  were uncommitted changes and their fingerprint, the build time;
+  CORE-BUILD-3) into the tree, and removes it after, so the agent can report
+  which code it runs (the Agents page's Version column).
 - AC-MACH-7: `create_agent` always passes `--enable-at-boot` (unless
   `start_at_boot=False`), so supervisord comes back after a reboot
   (DEPLOY-INST-14).
@@ -74,4 +77,4 @@ supervisord. A thin wrapper over [install.sh](../deploy.md).
 - AC-MACH-16: `delete_agent` runs `uninstall.sh` (with `--purge` when asked).
 
 **Tests:** `tests/test_agent_board.py`, `tests/test_board_logs.py`,
-`tests/test_wheel_staging.py`.
+`tests/test_wheel_staging.py`, `tests/test_build_info.py`.

@@ -46,6 +46,12 @@ the Settings dialog.
   one, Google through its own `models` listing (`x-goog-api-key`, chat models
   only) and Anthropic through its own (`x-api-key`, `anthropic-version`).
   A rejected key or an unreachable endpoint is a result with a reason.
+- AC-CATALOG-4: `infer_entry` runs a model entry's test conversation
+  (AC-MODELS-9): streamed (OpenAI-compatible with `stream_options.include_usage`,
+  retried without it on 400/422; Anthropic and Google natively), timed (TTFT,
+  tokens/s, total), and never raising. `chat_messages` validates the
+  conversation the page sends (roles, ending with the user, size limits) and
+  raises `ValueError` (400) otherwise.
 
 ## `agent_board/metrics.py`
 
@@ -63,7 +69,9 @@ the Settings dialog.
   poll (`Sampler`), not since the server started; with no new requests the
   last measured rate is shown, marked as held.
 - AC-METRICS-4: `contexts_for` asks every agent `GET /context` for its history
-  size, in parallel.
+  size, in parallel. The reply also carries the agent's SDK build (`sdk`,
+  CORE-BUILD-1), shown in the Version column; an agent installed before that
+  sends none. A failed request doubles as the liveness check (`reachable`).
 - AC-METRICS-5: `mcps_for` asks every agent `GET /mcp` for its MCP servers, in
   parallel with AC-METRICS-4. A stopped agent, or one installed before MCP
   (no route), is `supported: false` with no servers and the reason.

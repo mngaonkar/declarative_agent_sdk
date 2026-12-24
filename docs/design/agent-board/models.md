@@ -56,12 +56,12 @@ owns.
   conversation each time: user and assistant turns of text, ending with the
   user's, at most 100 messages and 200,000 characters (otherwise a 400).
   Google and Anthropic are called natively unless an endpoint is set,
-  everything else at `<endpoint>/chat/completions`. The reply, the
-  replies are streamed to time them: the time to the first token (TTFT,
+  everything else at `<endpoint>/chat/completions`. Replies are streamed
+  to time them: the reply comes back with the time to the first token (TTFT,
   thinking counts), output tokens per second after it, total time and the
-  reported token counts come back (estimated from the stream, and marked so,
-  when the server reports none); a provider's
-  failure is a result with its own reason, never a 500. The stored key is
+  reported token counts (estimated from the stream, and marked so, when the
+  server reports none). A provider's failure is a result with its own
+  reason, never a 500. The stored key is
   used when none is typed, unless "Remove the stored key" is ticked. The
   call waits 120 s, or the entry's timeout if that is longer, up to 300 s. Nothing
   is stored and no agent is involved.

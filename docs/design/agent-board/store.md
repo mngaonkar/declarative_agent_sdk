@@ -21,7 +21,7 @@ state.
 - AC-STORE-3: `channels` (name, topic, `halted`, auto-approve level,
   `context_epoch`, `primary_agent_id` — must be a member, cleared when that
   agent leaves; ROUTER-PRIMARY-1), `channel_members`, `messages` (channel, sender kind
-  `human`/`agent`/`system`, sender, target, text, time), `settings`
+  `human`/`agent`/`system`/`thinking`, sender, target, text, time), `settings`
   (key → JSON value).
 - AC-STORE-13: `mcp_servers` (name, unique; `spec`, the entry's settings as
   JSON, holding `${NAME}` references and never secret values) and
@@ -75,4 +75,9 @@ state.
   last lines for a prompt, without the message being dispatched (it is added
   separately) and with runs of approval bookkeeping squashed into one line.
 
-**Tests:** `tests/test_agent_board.py` (`TestStore` and others).
+- AC-STORE-16: `messages(channel, …, thinking=False)` leaves out `thinking`
+  rows unless asked (THINK-3): they are for people watching, and nothing that
+  builds a prompt asks for them, so `recent_transcript` never includes one.
+
+**Tests:** `tests/test_agent_board.py` (`TestStore` and others),
+`tests/test_thinking.py`.

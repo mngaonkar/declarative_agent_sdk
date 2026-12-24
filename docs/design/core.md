@@ -64,12 +64,14 @@ and `from_adk_event` to convert Google ADK events into it.
 
 **Rules:**
 
-- CORE-EVT-1: An event's `kind` is one of `text`, `status`, `tool_approval`,
-  `error`, and it carries content parts. Build events with the class methods
-  `final_text()`, `status()`, `tool_approval()` and `error()`;
-  `tool_confirmation()` is an older name for `tool_approval()`.
-- CORE-EVT-2: `final_text` and `error` events are final; `status` and
-  `tool_approval` are not. `is_final_response()` is true for a final event
+- CORE-EVT-1: An event's `kind` is one of `text`, `status`, `thinking`,
+  `tool_approval`, `error`, and it carries content parts. Build events with
+  the class methods `final_text()`, `status()`, `thinking()`,
+  `tool_approval()` and `error()`; `tool_confirmation()` is an older name for
+  `tool_approval()`. `thinking` is the model's reasoning (THINK-1): shown to
+  whoever watches, never an answer.
+- CORE-EVT-2: `final_text` and `error` events are final; `status`,
+  `thinking` and `tool_approval` are not. `is_final_response()` is true for a final event
   that is not waiting on a tool approval.
 - CORE-EVT-3: A tool-approval event carries the call id, tool name and
   arguments in the same shape ADK uses (`requested_tool_confirmations`), so

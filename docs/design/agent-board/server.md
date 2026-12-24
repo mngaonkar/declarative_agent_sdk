@@ -118,7 +118,11 @@ stream and the static UI.
 | GET | `/api/agents/{id}/models` | models the agent's endpoint serves |
 | POST | `/api/agents/{id}/action` | `start` / `stop` / `restart` / `status` |
 | POST | `/api/agents/{id}/clear-context` | ROUTER-CTX-2 |
-| GET | `/api/agents/metrics` | model-server metrics, agent context sizes and MCP servers |
+| GET | `/api/agents/metrics` | model-server metrics, agent context sizes, MCP servers, each agent's SDK build (in its context report) and the board's own (`board`, CORE-BUILD-1) |
+| PUT | `/api/agents/{id}/model` | put the agent on a model entry, or off it (`null`) (AC-MODELS-4) |
+| GET / POST | `/api/model-entries` | list / add model entries (AC-MODELS-1) |
+| PUT / DELETE | `/api/model-entries/{id}` | edit (syncing agents on it) / delete (AC-MODELS-3) |
+| POST | `/api/model-entries/test`, `/infer`, `/import` | check an endpoint; a test conversation; import agents' settings (AC-MODELS-6, 9, 7) |
 | GET | `/api/agents/{id}/logs`, `/logs/download` | AC-SERVER-10 |
 | POST | `/api/models` | list a provider's models for the create form |
 | GET | `/api/files/relay` | AC-SERVER-8 |

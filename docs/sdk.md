@@ -5,8 +5,9 @@ A2A), progressive skills, and tool approval — without nesting frameworks.
 Define an agent in YAML, pick `lean` (default), `adk`, or `deepagent` as the
 **end-to-end** loop, then serve it over Discord or A2A.
 
-See [architecture.md](architecture.md) for detailed flows and
-[design/](design/README.md) for the file-by-file design spec.
+See [sdk-api.md](sdk-api.md) for every exported class and function, and
+[design/](design/README.md) for how it fits together and the file-by-file
+design spec.
 
 ---
 
@@ -310,11 +311,17 @@ suggestion), so typos are never silent.
 
 | Runtime | Always-on tools |
 |---------|-----------------|
-| `lean` | `Skill`, `list_skills`, `list_dir`, `read_file`, `write_file`, `run_script` — file access confined to the workspace, `attachments/`, the skills tree and `/tmp` |
-| `adk`, `deepagent` | `read_file`, `write_file` (plus whatever the framework itself injects, e.g. deepagents' own filesystem tools) |
-| any runtime, **on an agent-board board** | `send_to_agent`, `list_agents` — added from `AGENT_BOARD_URL`, so they need no `tools:` entry |
+| every runtime | `read_file`, `write_file`, `web_request`, `exec_command`, `send_to_agent`, `read_shared`, `write_link` |
+| every runtime, **on an agent-board board** | also `list_agents` (added when `AGENT_BOARD_URL` is set) |
+| `lean` | also `Skill`, `list_skills`, `list_dir`, `run_script`; its `read_file` / `write_file` are confined to the workspace, `attachments/`, the skills tree and `/tmp` |
+| `deepagent` | plus whatever deepagents itself injects (its own filesystem tools) |
 
-Under lean, `Skill`, `list_skills`, `list_dir` and `read_file` are auto-approved;
+`exec_command` is arbitrary shell outside any sandbox and `web_request` is
+arbitrary outbound network, so keep `tools_approval_required: true` unless
+you trust the agent's inputs.
+
+Under lean, `Skill`, `list_skills`, `list_dir`, `read_file`, `send_to_agent`
+and `list_agents` are auto-approved;
 every other tool goes through the approval gate when
 `tools_approval_required: true`. The sandboxed lean core versions win on name
 collision, so listing the builtin `read_file` / `write_file` in `tools:` has no
@@ -325,25 +332,24 @@ effect there — use `exec_command` if you need unrestricted file access.
 Every function in [`tools/builtin/`](../tools/builtin) is loaded into the global
 `ToolRegistry` at startup — but **built-in is not the same as core**. Being in
 the registry only means the name can be resolved; a tool reaches the model when
-it is either core or named in `tools:`. So `exec_command`, `web_request`,
-`exec_async`, `check_exec_async` and `tavily_search` all have to be listed. That
-is deliberate for the first two especially: `exec_command` is arbitrary shell
-outside the workspace sandbox, and `web_request` is arbitrary outbound network.
+it is either core or named in `tools:`. So `exec_async`, `check_exec_async`
+and `tavily_search` have to be listed.
 
 | Name | What it does | Needs |
 |------|--------------|-------|
-| `exec_command` | Run a shell command and return stdout/stderr/exit code (blocking, with timeout) | — |
+| `exec_command` | Run a shell command and return stdout/stderr/exit code (blocking, with timeout) (**core**) | — |
 | `exec_async` | Start a long-running command in the background, returns a job id | — |
 | `check_exec_async` | Poll an `exec_async` job for completion and output | — |
-| `web_request` | HTTP request (GET/POST/…); optionally strips HTML to text | — |
+| `web_request` | HTTP request (GET/POST/…); optionally strips HTML to text (**core**) | — |
 | `tavily_search` | Web search via the Tavily API | `TAVILY_API_KEY` |
 | `read_file` | Read a UTF-8 text file from any path (**core**) | — |
 | `write_file` | Write a UTF-8 text file to any path (**core**) | — |
 
 ```yaml
 tools:
-  - web_request
-  - exec_command
+  - tavily_search
+  - exec_async
+  - check_exec_async
 ```
 
 ##### `exec_command` and the shell
@@ -580,7 +586,7 @@ The control plane that installs and runs agents on your machines: see
 
 ## Workflows
 
-Multi-agent LangGraph workflows are configured in YAML and built with `WorkflowFactory`. Register node/router functions on `WorkflowRegistry` first. See [examples/workflow](../examples/workflow/) and [docs/architecture.md](architecture.md).
+Multi-agent LangGraph workflows are configured in YAML and built with `WorkflowFactory`. Register node/router functions on `WorkflowRegistry` first. See [examples/workflow](../examples/workflow/) and [design/workflows.md](design/workflows.md).
 
 ---
 
@@ -607,7 +613,7 @@ first model call.
 uv sync --extra discord --extra dev     # same as CI
 source .venv/bin/activate
 
-pytest tests/ -q                                # 209 tests
+pytest tests/ -q                                # the full suite
 pytest tests/test_discord_agent_server.py -q    # Discord transport only
 pytest tests/test_cli.py -q                     # CLI / entry point
 ```

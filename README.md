@@ -63,7 +63,7 @@ Options go after `bash -s --`:
 |--------|------|
 | `--ref v0.9.3` | install a release tag, branch or commit (default `master`) |
 | `--port 9000` | another port (default 8900) |
-| `--host 0.0.0.0` | reachable from other machines; generates a token in `~/.agent-board/token` |
+| `--host 100.x.y.z` | listen on this address (one of this machine's, or a name resolving to one) so agents on other machines can reach the board; never `0.0.0.0`. Generates a token in `~/.agent-board/token` |
 | `--no-service` | install the command only |
 | `--uninstall` | remove the service and the command (keeps `~/.agent-board`) |
 | `--dry-run` | print every step, change nothing |

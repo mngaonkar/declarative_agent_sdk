@@ -41,7 +41,7 @@ turns loop events into `AgentEvent`s.
   fails the build with the reason; a server that will not start is left out.
 - LEAN-AGENT-5: Loop events map one to one: `tool_approval` →
   `AgentEvent.tool_approval`, `final` → `final_text`, `error` → `error`,
-  anything else → `status`.
+  `thinking` → `AgentEvent.thinking` (THINK-1), anything else → `status`.
 - LEAN-AGENT-6: An A2A message whose data part is a
   `function_response` with `confirmed` is a tool-approval answer and resumes
   the paused turn instead of starting a new one.
@@ -86,6 +86,10 @@ turns loop events into `AgentEvent`s.
   raise `request_timeout`. Default timeout 300 s per model call.
 - LEAN-LLM-5: Every failure is an `LLMError` with a readable message, never raw
   server JSON or a bare exception.
+- LEAN-LLM-6: Against Gemini's OpenAI-compatible endpoint
+  (`generativelanguage.googleapis.com`) the request asks for the model's
+  thoughts (`extra_body.google.thinking_config.include_thoughts`); if the
+  server refuses that field, it is dropped and the call retried (THINK-1).
 
 **Tests:** `tests/test_lean_runtime.py` (`TestMalformedToolCall`).
 
@@ -124,8 +128,19 @@ decides whether the turn is finished.
   `tool_payload_keep`, over `tool_payload_max_chars`) are shortened once, in
   the stored history, and never recomputed, so a server's prefix cache stays
   valid. The call, its id and the path stay.
-- LEAN-LOOP-8: `<think>` blocks and plan text are shown as status updates, not
-  as the answer.
+- LEAN-LOOP-8: The model's reasoning — `<think>`, `<thinking>` and
+  `<thought>` blocks, and a `reasoning_content` / `reasoning` field — is sent
+  as one `thinking` event per round and removed from the message kept in the
+  history, so it is never sent back to the model (THINK-1). Visible plan text
+  is a `status` update, labelled with its phase. A reply that is only
+  reasoning is not the answer: the model is asked once more for one, and a
+  turn that still has none ends with a short note, never the reasoning.
+- LEAN-PROGRESS-1: Progress for whoever watches (the board's Jobs window):
+  before each model call a status "Waiting for the model (call N)"; before
+  each tool runs, "Running tool: <name> — <preview>", where the preview is
+  one line (at most 160 characters) of the argument that says what the call
+  works on (`command`, `path`, `url`, `query`, … plus `args`), never file
+  contents.
 - LEAN-LOOP-9: When the server rejects a tool call as malformed
   (`MalformedToolCall`), nothing ran, so the loop tells the model where the
   call broke and asks it to redo the work in smaller calls (`edit_file`,
@@ -163,7 +178,7 @@ approved)`, `reset(session_id)`, `reset_all()`, `context_report()`.
 
 **Tests:** `tests/test_lean_runtime.py`, `tests/test_file_tools.py`
 (`TestMalformedRecovery`), `tests/test_unreadable_tool_calls.py`,
-`tests/test_lean_overlapping_turns.py`.
+`tests/test_lean_overlapping_turns.py`, `tests/test_job_progress.py`.
 
 ## `agents/lean/runtime/skills.py`
 

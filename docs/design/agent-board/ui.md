@@ -8,8 +8,8 @@ Code: `agent_board/static/`.
 ## `agent_board/static/index.html`
 
 **Does:** the page skeleton: the sidebar (views, channels, agents), one pane
-per view (Board, Agents, Machines, Logs, Settings), the modal, and form
-templates.
+per view (Board, Agents, Machines, Models, MCP, Settings, Logs), the modal,
+and form templates.
 
 **Rules:**
 
@@ -48,10 +48,15 @@ templates.
 - AC-UI-BOARD-9: A **Jobs** button in the channel header, reading "Jobs · N
   running" while any are open, lists the channel's running jobs
   (ROUTER-JOB-4) — "Show finished jobs (N)" adds the rest — with id,
-  agent, state, how long it has run or took, its first words and last
-  progress line, with Check now and Cancel for open ones. It refreshes on
-  job events while open. Settings has "Then follow jobs for (h)" and
-  "checking every (s)" beside the reply timeout.
+  agent, state, how long it has run or took, and its first words, with Check
+  now and Cancel for open ones. A running job shows a **now** line: its
+  latest progress line (the tool and what it works on, or the model call it
+  waits on; LEAN-PROGRESS-1) and for how long that step has been current.
+  Clocks tick every second; the list re-renders on each `jobs` event and
+  re-reads every 15 s while open. Settings has "Then follow jobs for (h)"
+  and "checking every (s)" beside the reply timeout.
+- AC-UI-BOARD-10: **Show thinking** in the channel header (THINK-4,
+  [thinking.md](thinking.md)).
 - AC-UI-BOARD-2: `@` in the input opens a picker of agents; picking one not in
   the channel adds it.
 - AC-UI-BOARD-3: An agent file link (`http(s)://<agent>/files/<path>`) on a
@@ -93,6 +98,11 @@ templates.
   polled only while the tab is open.
 - AC-UI-AGENTS-2: Reinstall reports when the address was repaired
   (AC-SERVER-7).
+- AC-UI-AGENTS-4: A **Version** column shows each agent's SDK build from its
+  context report (AC-METRICS-4): `version · commit +changes <fingerprint>`,
+  and **same as board** / **differs from board** against the board's own
+  build. Hover gives the full commit, branch, build time and install source;
+  **older SDK** means the agent sends none, `—` that it is unreachable.
 - AC-UI-AGENTS-3: An MCP column shows each agent's MCP servers (MCP-BOARD-1);
   `—` when it has none or could not be read, with the reason on hover.
 - AC-UI-MCP-1: An MCP tab between Machines and Logs: the catalog (MCP-CAT-11),

@@ -29,9 +29,11 @@ confused with `packaging/deploy/install.sh`, which installs one agent.
   LaunchAgent (`com.declarative-agent.board`) on macOS, a systemd user unit
   (`agent-board`) on Linux, which warns when lingering is off.
   `--no-service` installs the command only.
-- DEPLOY-CTL-5: Defaults `--host 127.0.0.1`, `--port 8900`. Any non-loopback
-  host gets a token, generated once into `~/.agent-board/token` (0600) and
-  passed to the service; service files are written 0600 because they hold it.
+- DEPLOY-CTL-5: Defaults `--host 127.0.0.1`, `--port 8900`. `--host` is the
+  board's one address (AC-HOST-1), so `0.0.0.0` / `::` are refused with how to
+  find the right one. Any non-loopback host gets a token, generated once into
+  `~/.agent-board/token` (0600) and passed to the service; service files are
+  written 0600 because they hold it.
 - DEPLOY-CTL-6: After starting, it waits up to 30 s for `/healthz` and fails
   with where to look when the service does not answer.
 - DEPLOY-CTL-9: The service runs `declarative-agent board`. A service left
@@ -139,6 +141,12 @@ config and a supervisord program, then starts it and reports the result.
   approve it, the install still succeeds, with a `warnings` entry in the JSON
   result giving the exact command to run. The board shows it in the create
   or reinstall message, which stays open until clicked.
+  **Known gap:** allowing it is not always enough. The downloaded runtime is
+  ad-hoc signed, and the firewall cannot identify a running ad-hoc binary
+  (`socketfilterfw` logs error -67065), so connections from other machines can
+  still be dropped with the allow rule in place (seen on macOS 13). Not yet
+  solved; candidates are re-signing the runtime with an identifier at install,
+  or serving the agent behind something the firewall does identify.
 
 ## `packaging/deploy/uninstall.sh`
 
@@ -155,7 +163,16 @@ folder too.
 ## `Dockerfile`
 
 **Does:** a two-stage `python:3.14-slim` image that runs an agent
-(`python agent.py`, port 10004). See [../docker.md](../docker.md).
+(`python agent.py`, port 10004).
+
+**Status: unmaintained.** The Docker files predate the self-contained
+installer and are not tested. Known inconsistencies: the image `pip install`s
+the SDK (which the installer avoids, see [deployment.md](../deployment.md));
+`examples/docker/docker-compose.yaml` mounts `agent.yaml` at `/app/agent.yaml`
+while the image runs from `/app/agent`, and publishes 8000 against the
+image's 10004; `run_ui.sh` says it mounts the folder but has no `-v`, and
+hard-codes a Cloud Run `VITE_AGENT_URL`. Use the installer
+([deployment.md](../deployment.md)) or agent-board instead.
 
 ## `build-docker.sh`
 
@@ -163,7 +180,10 @@ folder too.
 
 ## `run_agent_board.sh`
 
-**Does:** starts agent-board on port 8900 (`declarative-agent board`).
+**Does:** starts agent-board from a checkout on this Mac's Tailscale address,
+port 8900 (`declarative-agent board --host 100.100.133.22`). Needs
+`AGENT_BOARD_TOKEN` in the environment (AC-SERVER-1). A developer
+convenience; the address is this machine's.
 
 ## `run_ui.sh`
 
