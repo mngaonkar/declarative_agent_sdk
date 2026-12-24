@@ -174,6 +174,32 @@ image's 10004; `run_ui.sh` says it mounts the folder but has no `-v`, and
 hard-codes a Cloud Run `VITE_AGENT_URL`. Use the installer
 ([deployment.md](../deployment.md)) or agent-board instead.
 
+## `packaging/docker/agent-board/Dockerfile`
+
+**Does:** the agent-board image, run by `compose.yaml` beside it on a Docker
+host on the tailnet. The user guide is the `README.md` in the same directory.
+
+**Rules:**
+
+- DEPLOY-BOARD-1: The build context is the repository root. The SDK is built
+  into a wheel from that tree and installed with its `mcp` extra, using `uv`
+  (pip's resolver gives up on this dependency tree). The image
+  adds `openssh-client` and nothing else: an installed board installs agents
+  from git (`default_sdk_source` falls back to `git`), so at run time it needs no `uv`,
+  git or node. `Dockerfile.dockerignore` replaces the root `.dockerignore`,
+  which drops the `README.md` that pyproject needs.
+- DEPLOY-BOARD-2: Runs as the unprivileged user `board`. All of the board's
+  state is in one volume at `~/.agent-board`: `control.db`, `secret.key`,
+  logs, and the board's SSH key and `known_hosts`, which `ssh_config` points
+  ssh at. A rebuild keeps all of it.
+- DEPLOY-BOARD-3: Runs `board --host $AGENT_BOARD_HOST --listen 0.0.0.0`
+  (AC-HOST-4). The host's Tailscale name is not the container's, so the board
+  listens on every interface of the container and tells agents the name.
+  Compose publishes 8900 on `AGENT_BOARD_PUBLISH_IP` only. It requires
+  `AGENT_BOARD_TOKEN` (AC-SERVER-1).
+- DEPLOY-BOARD-4: Inside the container, "this machine" is the container, so
+  every managed machine, the Docker host included, is an SSH machine.
+
 ## `build-docker.sh`
 
 **Does:** builds the image `declarative-agent:<tag>` with `docker buildx`.

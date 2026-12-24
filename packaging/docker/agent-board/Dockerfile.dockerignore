@@ -1,0 +1,19 @@
+# Used by BuildKit for packaging/docker/agent-board/Dockerfile only, instead
+# of the root .dockerignore (which drops README.md; pyproject needs it).
+.git/
+.venv/
+**/__pycache__/
+**/*.py[cod]
+**/node_modules/
+a2ui/
+build/
+dist/
+*.egg-info/
+.env
+**/.env
+.claude/
+evals/
+tests/
+docs/
+examples/
+**/.DS_Store

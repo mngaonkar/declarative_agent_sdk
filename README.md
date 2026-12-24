@@ -33,6 +33,7 @@ it.
 | Board | [`agent_board/`](agent_board/) | Server, store, machine driver, channel router and web UI |
 | Agent installer | [`packaging/deploy/`](packaging/deploy/) | Installs one agent on a machine under supervisord; the board runs it over SSH |
 | Board installer | [`install.sh`](install.sh) | The one-line install below; fetched from GitHub, not in the wheel |
+| Board in Docker | [`packaging/docker/agent-board/`](packaging/docker/agent-board/) | Image and compose file for running the board in a container on a tailnet host |
 
 **SDK tools that turn on when an agent is on a board** — `send_to_agent`,
 `list_agents`, and file links (`read_shared`, `write_link`). They live in the
@@ -76,6 +77,25 @@ From a checkout, run it directly instead of installing:
 export AGENT_BOARD_TOKEN=$(openssl rand -hex 24)
 declarative-agent board --port 8900     # → http://127.0.0.1:8900
 ```
+
+### In Docker
+
+To run the board in a container on a Docker host on your tailnet, use
+[`packaging/docker/agent-board/`](packaging/docker/agent-board/README.md).
+From a copy of the repository on that host:
+
+```bash
+cd packaging/docker/agent-board
+cp env.example .env     # the host's Tailscale name and IP, and a token
+docker compose up -d --build
+```
+
+The container listens on its own interfaces (`--listen 0.0.0.0`) and tells
+agents the host's name (`--host`), and the port is published on the Tailscale
+IP only. Inside the container, "this machine" means the container, so every
+machine the board manages, including the Docker host, is registered over SSH
+with the board's own key. The README in that folder covers the key, upgrades
+and moving an existing board in.
 
 ## What it does
 

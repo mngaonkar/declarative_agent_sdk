@@ -12,7 +12,8 @@ stream and the static UI.
 
 - AC-SERVER-1: Listening on anything but loopback without a token is refused
   at start (AC-1). Where it listens, and what agents are given as
-  `AGENT_BOARD_URL`, are both `--host` (AC-HOST-1..3).
+  `AGENT_BOARD_URL`, are both `--host` (AC-HOST-1..3), unless `--listen`
+  splits them (AC-HOST-4).
 - AC-SERVER-1a: An agent on another machine is not created, and not given a
   refreshed board address on reinstall, while the board is on loopback
   (`ControlPlane.unreachable_from`): it would dial itself. The request is a 400
@@ -169,6 +170,15 @@ told to call back on.
 - AC-HOST-3: At start, `resolve_bind` resolves the host (IPv4 before IPv6) and
   uses the first address this machine can bind; a name that does not resolve,
   or resolves only elsewhere, is refused with what it resolved to.
+- AC-HOST-4: `--listen <ip>` is the one exception to AC-HOST-1, for a board
+  whose `--host` is not an address of its own network namespace: in a
+  container, the machine's Tailscale name belongs to the machine, not the
+  container. The board listens on that IP and still tells agents `--host`,
+  which is still checked by AC-HOST-2 but not resolved. `--listen` must be an
+  IP literal this machine can bind, and may be `0.0.0.0` / `::`. A
+  non-loopback `--listen` needs a token, as in AC-SERVER-1. Nothing checks
+  that `--host` reaches the listener; the deployment (a published port) makes
+  that true.
 
-**Interface:** `check_host(host)`, `resolve_bind(host)`, `board_url(host, port)`,
+**Interface:** `check_host(host)`, `check_listen(listen)`, `resolve_bind(host)`, `board_url(host, port)`,
 `is_loopback(host)`, `local_addresses()`, `BoardHostError` (a `ValueError`).

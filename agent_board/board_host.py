@@ -101,6 +101,29 @@ def check_host(host: str) -> None:
             f"it) that your agent machines reach this board on. {_suggest()}")
 
 
+def check_listen(listen: str) -> str:
+    """
+    An explicit ``--listen`` address, for when the board cannot listen on
+    ``--host`` itself: in a container, the host's address is not the
+    container's. Only an IP literal, which may be every interface here, since
+    agents are told ``--host``, never this. The IP is returned bare.
+    """
+    bare = listen.strip().strip("[]")
+    if bare == "*":
+        bare = "0.0.0.0"
+    try:
+        ipaddress.ip_address(bare)
+    except ValueError as exc:
+        raise BoardHostError(
+            f"--listen {listen or '(empty)'} is not an IP address. Give the address "
+            "to listen on inside this machine or container, e.g. 0.0.0.0.") from exc
+    if not _bindable(bare):
+        raise BoardHostError(
+            f"--listen {listen} is not an address of this machine, so the board cannot "
+            f"listen on it. {_suggest()}")
+    return bare
+
+
 def resolve_bind(host: str) -> str:
     """
     The IP to listen on for ``host``: itself for an IP, the first address of

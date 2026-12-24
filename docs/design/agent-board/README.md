@@ -39,7 +39,8 @@ agent ──send_to_agent / list_agents──> server.py /api/board/say, /api/pe
 - AC-1: Security posture: the board can run shell commands on every registered
   machine. It listens on `127.0.0.1` by default and refuses any other address
   without `AGENT_BOARD_TOKEN`. Where it listens is also the address agents
-  call back on (AC-HOST-1), so it is one address, never `0.0.0.0`.
+  call back on (AC-HOST-1), so it is one address, never `0.0.0.0`; only in a
+  container does `--listen` separate the two (AC-HOST-4).
 - AC-2: An agent is addressed as `<agent>.<machine>` (its *qualified* name).
   Names are unique per machine, not globally. A bare name works when only one
   agent has it.

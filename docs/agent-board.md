@@ -52,6 +52,13 @@ two cannot disagree.
   the board address**, is refused: that agent could not reach the board, and
   its calls back would fail with "connection refused".
 
+The one exception is a board in a container
+([`packaging/docker/agent-board/`](../packaging/docker/agent-board/README.md)).
+There, `--host` is the Docker host's name, which is not an address of the
+container. `--listen 0.0.0.0` makes the board listen inside the container and
+still tell agents `--host`; the published port connects the two. `--listen`
+takes only an IP, and anything but loopback needs the token.
+
 Change `--host` and the agents keep the old address until you **Reinstall**
 them with **Refresh the board address and token** ticked.
 

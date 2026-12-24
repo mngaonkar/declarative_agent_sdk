@@ -1,0 +1,7 @@
+# The board's own key and known hosts live in its data volume, so they
+# survive a rebuild. A machine's ssh_key, when set, is passed with -i and
+# tried first.
+Host *
+    IdentityFile ~/.agent-board/ssh/id_ed25519
+    UserKnownHostsFile ~/.agent-board/ssh/known_hosts
+    ServerAliveInterval 30

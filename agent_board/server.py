@@ -183,12 +183,16 @@ class ControlPlane:
         token: Optional[str] = None,
         host: str = "127.0.0.1",
         port: int = 8900,
+        listen: Optional[str] = None,
     ) -> None:
         # One setting for where the board listens and where agents are told to
         # find it (board_host). Refused here, before anything is opened, when
-        # it is "every interface".
+        # it is "every interface". ``listen`` splits the two only where --host
+        # is not this machine's own address, as inside a container
+        # (AC-HOST-4); --host is still what agents are given.
         board_host.check_host(host)
         self.host, self.port = host, int(port)
+        self.listen = board_host.check_listen(listen) if listen else None
         self.store = Store(db_path)
         # Beside the database: ~/.agent-board/logs/control.log by default.
         self.logbook = logbook.install(str(Path(self.store.path).parent / "logs"))
@@ -212,7 +216,9 @@ class ControlPlane:
     # ------------------------------------------------------------------ run
 
     def bind_ip(self) -> str:
-        """The IP --host stands for on this machine; RuntimeError if none (board_host)."""
+        """The IP to listen on: --listen, else the one --host stands for (board_host)."""
+        if self.listen:
+            return self.listen
         try:
             return board_host.resolve_bind(self.host)
         except board_host.BoardHostError as exc:
@@ -222,7 +228,7 @@ class ControlPlane:
         bind_ip = self.bind_ip()
         if not board_host.is_loopback(bind_ip) and not self.token:
             raise RuntimeError(
-                f"refusing to listen on {self.host} without a token: this service "
+                f"refusing to listen on {bind_ip} without a token: this service "
                 "provisions agents with shell access on every registered machine.\n"
                 "  export AGENT_BOARD_TOKEN=$(openssl rand -hex 24)\n"
                 "  ...or use --host 127.0.0.1 and reach it over an SSH tunnel."
