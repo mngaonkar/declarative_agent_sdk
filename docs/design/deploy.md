@@ -195,7 +195,9 @@ host on the tailnet. The user guide is the `README.md` in the same directory.
 - DEPLOY-BOARD-3: Runs `board --host $AGENT_BOARD_HOST --listen 0.0.0.0`
   (AC-HOST-4). The host's Tailscale name is not the container's, so the board
   listens on every interface of the container and tells agents the name.
-  Compose publishes 8900 on `AGENT_BOARD_PUBLISH_IP` only. It requires
+  Compose publishes 8900 on `AGENT_BOARD_PUBLISH_IP`, or on every interface
+  of the host (`0.0.0.0`) when that is unset; the docs recommend setting it,
+  since every interface includes the LAN. It requires
   `AGENT_BOARD_TOKEN` (AC-SERVER-1).
 - DEPLOY-BOARD-4: Inside the container, "this machine" is the container, so
   every managed machine, the Docker host included, is an SSH machine.
