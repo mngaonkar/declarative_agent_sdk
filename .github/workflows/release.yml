@@ -140,8 +140,113 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  release:
+  # The agent-board image (packaging/docker/agent-board). Every run builds it
+  # for amd64 and starts it, so a broken Dockerfile fails the PR that broke
+  # it. Only a tag pushes it, for amd64 and arm64, to GitHub Container
+  # Registry. After the wheel job, so the tag/version check has passed before
+  # anything is published.
+  docker:
     needs: wheel
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/agent-board
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build for amd64
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/docker/agent-board/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: agent-board:ci
+          cache-from: type=gha,scope=agent-board
+          cache-to: type=gha,mode=max,scope=agent-board
+
+      # Started the way compose.yaml starts it: --listen 0.0.0.0 with a token.
+      # /healthz must answer and the API must refuse a request without the token.
+      - name: Smoke-test the image
+        run: |
+          set -euo pipefail
+          docker run --rm agent-board:ci version
+          docker run -d --name board -e AGENT_BOARD_TOKEN=ci-token \
+            -p 127.0.0.1:8900:8900 agent-board:ci \
+            board --host board.example --listen 0.0.0.0 --port 8900
+          for _ in $(seq 1 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:8900/healthz && break
+            sleep 1
+          done
+          if ! curl -fsS http://127.0.0.1:8900/healthz; then
+            docker logs board; exit 1
+          fi
+          echo
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8900/api/state)"
+          echo "/api/state without token: $code"
+          test "$code" = 401
+          docker rm -f board > /dev/null
+
+      - name: Image tags
+        if: startsWith(github.ref, 'refs/tags/')
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          # latest only from a release tag, never from a branch.
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=agent-board
+            org.opencontainers.image.description=agent-board, the control plane of declarative-agent-sdk
+
+      - name: Log in to GitHub Container Registry
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # arm64 under QEMU: slow, but the image is pure Python plus prebuilt
+      # wheels, and the amd64 layers come from the cache above.
+      - uses: docker/setup-qemu-action@v3
+        if: startsWith(github.ref, 'refs/tags/')
+
+      - name: Build for amd64 and arm64 and push
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/docker/agent-board/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=agent-board
+          cache-to: type=gha,mode=max,scope=agent-board
+
+      - name: Where the image is
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          {
+            echo "### Image"
+            echo ""
+            echo '```bash'
+            echo "docker pull ${IMAGE}:${GITHUB_REF_NAME#v}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    # The image is pushed before the release exists, so a release never
+    # points at an image that failed to publish.
+    needs: [wheel, docker]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -151,6 +256,22 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Release notes header
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          image="ghcr.io/${{ github.repository_owner }}/agent-board"
+          {
+            echo "## agent-board image"
+            echo ""
+            echo '```bash'
+            echo "docker pull ${image}:${version}"
+            echo '```'
+            echo ""
+            echo "Also tagged \`latest\`. To run it: [packaging/docker/agent-board](${{ github.server_url }}/${{ github.repository }}/tree/${GITHUB_REF_NAME}/packaging/docker/agent-board)."
+          } > notes-header.md
+          cat notes-header.md
 
       - name: Checksums
         run: |
@@ -169,6 +290,8 @@ jobs:
           # assets attached if a path stopped matching.
           fail_on_unmatched_files: true
           generate_release_notes: true
+          # Put above the generated notes.
+          body_path: notes-header.md
 
       - name: Where the assets are
         run: |
