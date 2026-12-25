@@ -80,22 +80,36 @@ declarative-agent board --port 8900     # → http://127.0.0.1:8900
 
 ### In Docker
 
-To run the board in a container on a Docker host on your tailnet, use
-[`packaging/docker/agent-board/`](packaging/docker/agent-board/README.md).
-From a copy of the repository on that host:
+Each release publishes the board as an image for amd64 and arm64:
+`ghcr.io/mngaonkar/agent-board` (tags `<version>` and `latest`). On a Docker
+host that is on your tailnet, all you need is the compose file:
 
 ```bash
-cd packaging/docker/agent-board
-cp env.example .env     # the host's Tailscale name and IP, and a token
-docker compose up -d --build
+mkdir agent-board && cd agent-board
+curl -fsSLO https://raw.githubusercontent.com/mngaonkar/declarative_agent_sdk/master/packaging/docker/agent-board/compose.yaml
+umask 077
+cat > .env <<EOF
+AGENT_BOARD_IMAGE=ghcr.io/mngaonkar/agent-board:latest
+AGENT_BOARD_HOST=my-host.tailnet.ts.net
+AGENT_BOARD_PUBLISH_IP=100.x.y.z
+AGENT_BOARD_TOKEN=$(openssl rand -hex 24)
+EOF
+docker compose pull && docker compose up -d
 ```
+
+Set `AGENT_BOARD_HOST` to the host's Tailscale name and
+`AGENT_BOARD_PUBLISH_IP` to its Tailscale IP (`tailscale ip -4`). Pin a
+version such as `:0.9.4` instead of `latest` if you want upgrades to happen
+only when you choose. Open `http://<AGENT_BOARD_HOST>:8900` and sign in with
+the token from `.env`.
 
 The container listens on its own interfaces (`--listen 0.0.0.0`) and tells
 agents the host's name (`--host`), and the port is published on the Tailscale
 IP only. Inside the container, "this machine" means the container, so every
 machine the board manages, including the Docker host, is registered over SSH
-with the board's own key. The README in that folder covers the key, upgrades
-and moving an existing board in.
+with the board's own key. [`packaging/docker/agent-board/`](packaging/docker/agent-board/README.md)
+covers creating that key, upgrades, building from source and moving an
+existing board in.
 
 ## What it does
 
