@@ -32,8 +32,8 @@ it.
 |-----------|--------|--------------|
 | Board | [`agent_board/`](agent_board/) | Server, store, machine driver, channel router and web UI |
 | Agent installer | [`packaging/deploy/`](packaging/deploy/) | Installs one agent on a machine under supervisord; the board runs it over SSH |
-| Board installer | [`install.sh`](install.sh) | The one-line install below; fetched from GitHub, not in the wheel |
-| Board in Docker | [`packaging/docker/agent-board/`](packaging/docker/agent-board/) | Image and compose file for running the board in a container on a tailnet host |
+| Board installer | [`install.sh`](install.sh) | The one-line installer ([install way 1](#1-installer)); fetched from GitHub, not in the wheel |
+| Board in Docker | [`packaging/docker/agent-board/`](packaging/docker/agent-board/) | Image and compose file for running the board in a container ([install way 3](#3-docker-image)) |
 
 **SDK tools that turn on when an agent is on a board** — `send_to_agent`,
 `list_agents`, and file links (`read_shared`, `write_link`). They live in the
@@ -45,6 +45,35 @@ Not in the wheel: [`a2ui/`](a2ui/) (a web client for A2A agents),
 
 ## Install
 
+There are three ways to run agent-board. They run the same board; they
+differ in where it runs, how you configure it, and how you upgrade it.
+
+| | Way | Use it when | Upgrade |
+|---|-----|-------------|---------|
+| 1 | [Installer](#1-installer) | you want the board as a background service on a macOS or Linux machine | run the installer again |
+| 2 | [From a source checkout](#2-from-a-source-checkout) | you are working on the SDK itself, and want agents to run your working tree | `git pull` |
+| 3 | [Docker image](#3-docker-image) | you have a Docker host and want nothing else installed on it | pull a newer image |
+
+Whichever you choose, open the page next, register your machines and create
+agents from there; the board installs and runs them for you.
+
+Each way below includes its own configuration. Two settings matter in all
+of them:
+
+- **The board's address.** Agents connect back to the board, for
+  `send_to_agent`, `list_agents` and file links, on the address it was
+  started with (`--host`). The default, `127.0.0.1`, only works while every
+  agent runs on the board's own machine. For agents on other machines, give
+  an address they all reach: a Tailscale name or a fixed LAN IP, say. Prefer
+  a name to an IP, and never `0.0.0.0`. An agent keeps the address it was
+  given, so after changing it, **Reinstall** each agent from the board.
+  Details: [docs/agent-board.md](docs/agent-board.md#the-boards-address).
+- **The token.** `AGENT_BOARD_TOKEN` protects the API, and it is what you
+  sign in to the page with. It is required for any address but loopback,
+  because the board can run commands on every machine it manages.
+
+### 1. Installer
+
 One command, on macOS or Linux, as your own user (no sudo):
 
 ```bash
@@ -52,50 +81,126 @@ curl -fsSL https://raw.githubusercontent.com/mngaonkar/declarative_agent_sdk/mas
 # → http://127.0.0.1:8900, running in the background and after restarts
 ```
 
-It installs [`uv`](https://astral.sh/uv) if needed, installs the SDK and the
-`declarative-agent` command, and starts agent-board as a background service
-(launchd on macOS, a systemd user unit on Linux). Open the page, register a
-machine (`localhost` for this one) and create agents from there — the board
-installs and runs them for you.
+It installs [`uv`](https://astral.sh/uv) if needed, installs the SDK package
+and the `declarative-agent` command (a uv tool), and starts agent-board as a
+background service: launchd on macOS, a systemd user unit on Linux.
 
-Options go after `bash -s --`:
+**Configure it** with options after `bash -s --`. To change a setting, run
+the installer again; it rewrites the service. Pass every option you want
+kept, since any you leave out go back to their defaults.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mngaonkar/declarative_agent_sdk/master/install.sh \
+  | bash -s -- --host my-host.tailnet.ts.net
+```
 
 | Option | What |
 |--------|------|
-| `--ref v0.9.4` | install a release tag, branch or commit (default `master`) |
-| `--port 9000` | another port (default 8900) |
-| `--host 100.x.y.z` | listen on this address (one of this machine's, or a name resolving to one) so agents on other machines can reach the board; never `0.0.0.0`. Generates a token in `~/.agent-board/token` |
+| `--host ADDR` | the board's address (default `127.0.0.1`). Anything but loopback generates a token, kept in `~/.agent-board/token` |
+| `--port N` | the board's port (default 8900) |
+| `--ref REF` | install a release tag, branch or commit, e.g. `v0.9.4` (default `master`) |
+| `--source PATH` | install from a local checkout or a wheel file instead of git |
 | `--no-service` | install the command only |
 | `--uninstall` | remove the service and the command (keeps `~/.agent-board`) |
 | `--dry-run` | print every step, change nothing |
 
-Run it again to upgrade. More: [docs/agent-board.md](docs/agent-board.md#install).
+Data is kept in `~/.agent-board`:
+- `control.db`: machines, agents, channels and settings.
+- `secret.key`: encrypts the model API keys the board stores.
+- `token`, if one was generated.
+- `logs/`.
 
-From a checkout, run it directly instead of installing:
+Back up the whole folder; losing `secret.key` loses the stored keys.
+
+More: [docs/agent-board.md](docs/agent-board.md#install).
+
+### 2. From a source checkout
 
 ```bash
+git clone https://github.com/mngaonkar/declarative_agent_sdk.git
+cd declarative_agent_sdk
+uv sync --extra mcp
 export AGENT_BOARD_TOKEN=$(openssl rand -hex 24)
-declarative-agent board --port 8900     # → http://127.0.0.1:8900
+uv run declarative-agent board --port 8900     # → http://127.0.0.1:8900
 ```
 
-### In Docker
+It needs Python 3.14, a final release. `uv` takes the version from
+`.python-version`, but if a 3.14 pre-release is installed it can pick that
+instead; pass `--python` to `uv sync` to choose. The board runs in the
+foreground, with no service.
 
-To run the board in a container on a Docker host on your tailnet, use
-[`packaging/docker/agent-board/`](packaging/docker/agent-board/README.md).
-From a copy of the repository on that host:
+A board run from a checkout builds a wheel from your working tree for each
+agent it creates or reinstalls (SDK source `local`), so agents run your
+uncommitted changes. That needs `uv` on `PATH`.
+
+**Configure it** with flags to `declarative-agent board`:
+
+| Flag | Default | What |
+|------|---------|------|
+| `--host ADDR` | `127.0.0.1` | the board's address |
+| `--port N` | `8900` | the board's port |
+| `--token T` | `$AGENT_BOARD_TOKEN` | the API token |
+| `--db PATH` | `~/.agent-board/control.db` | the SQLite store. `secret.key` and `logs/` are kept beside it |
+| `--log-level L` | `$SDK_LOG_LEVEL`, else `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+
+More: [docs/agent-board.md](docs/agent-board.md#run-it-from-a-checkout).
+
+### 3. Docker image
+
+Each release publishes the board as an image for amd64 and arm64:
+`ghcr.io/mngaonkar/agent-board`, tagged `<version>` and `latest`. It is
+public. On the Docker host, all you need is the compose file:
 
 ```bash
-cd packaging/docker/agent-board
-cp env.example .env     # the host's Tailscale name and IP, and a token
-docker compose up -d --build
+mkdir agent-board && cd agent-board
+curl -fsSLO https://raw.githubusercontent.com/mngaonkar/declarative_agent_sdk/master/packaging/docker/agent-board/compose.yaml
+umask 077
+cat > .env <<EOF
+AGENT_BOARD_IMAGE=ghcr.io/mngaonkar/agent-board:latest
+AGENT_BOARD_HOST=my-host.tailnet.ts.net
+AGENT_BOARD_PUBLISH_IP=100.x.y.z
+AGENT_BOARD_TOKEN=$(openssl rand -hex 24)
+EOF
+docker compose pull && docker compose up -d
 ```
 
-The container listens on its own interfaces (`--listen 0.0.0.0`) and tells
-agents the host's name (`--host`), and the port is published on the Tailscale
-IP only. Inside the container, "this machine" means the container, so every
-machine the board manages, including the Docker host, is registered over SSH
-with the board's own key. The README in that folder covers the key, upgrades
-and moving an existing board in.
+Open `http://<AGENT_BOARD_HOST>:8900` and sign in with the token from `.env`.
+
+**Configure it** in `.env` beside `compose.yaml`. After changing a value,
+run `docker compose up -d`.
+
+| Variable | What |
+|----------|------|
+| `AGENT_BOARD_HOST` | The address agents are told to call back on, passed as `--host`. Use the Docker host's name, e.g. its Tailscale name or a LAN name, not an address of the container. |
+| `AGENT_BOARD_PUBLISH_IP` | The host IP that port 8900 is published on, e.g. its Tailscale IP (`tailscale ip -4`) or fixed LAN IP. `AGENT_BOARD_HOST` must resolve to it. |
+| `AGENT_BOARD_TOKEN` | The API token. Required. |
+| `AGENT_BOARD_IMAGE` | The image to run. Pin a version, e.g. `ghcr.io/mngaonkar/agent-board:0.9.4`, to upgrade only when you choose. If it's unset, compose builds the image from a checkout. |
+
+The container always listens with `--listen 0.0.0.0`, and only the published
+port reaches it. Data (`control.db`, `secret.key`, logs, and the board's SSH
+key) is in the `agent-board_data` volume. Back it up, and keep it when you
+upgrade.
+
+Inside the container, "this machine" means the container. So every machine
+the board manages, the Docker host included, is registered over SSH, with
+the board's own key.
+[`packaging/docker/agent-board/`](packaging/docker/agent-board/README.md)
+covers creating that key, upgrades, building the image from source, and
+moving an existing board into the container.
+
+### Settings in the board
+
+These are the same however the board is installed:
+
+- **Settings screen:** defaults for new agents (framework, provider, model,
+  tool approval, SDK source), turn timeouts, polling, and relay limits.
+  Stored in `control.db`.
+- **Models:** shared model entries (provider, model, endpoint, key). Edit
+  one entry to switch every agent that uses it.
+- **Agent settings (⚙):** each agent's `agent.yaml`, `instructions.md` and
+  model, kept on the agent's own machine. An agent reads its config when it
+  starts, so saving restarts it. The fields of `agent.yaml` are in the
+  [Agent YAML Reference](docs/sdk.md#agent-yaml-reference).
 
 ## What it does
 

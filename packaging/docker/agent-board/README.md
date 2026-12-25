@@ -1,16 +1,50 @@
 # agent-board in Docker
 
-Runs the board in a container on a Docker host that is on your tailnet. For a
+Runs the board in a container on a Docker host that every agent machine can
+reach: on the same tailnet, VPN or trusted LAN. For a
 board run directly on a machine, use the one-line installer instead
 ([../../../docs/deployment.md](../../../docs/deployment.md)).
+
+## Quick start
+
+Each release publishes the image to GitHub Container Registry for amd64 and
+arm64, as `ghcr.io/mngaonkar/agent-board:<version>` and `:latest`. It is
+public, so no `docker login` is needed. On the Docker host you need only
+`compose.yaml`, not the repository:
+
+```bash
+mkdir agent-board && cd agent-board
+curl -fsSLO https://raw.githubusercontent.com/mngaonkar/declarative_agent_sdk/master/packaging/docker/agent-board/compose.yaml
+umask 077
+cat > .env <<EOF
+AGENT_BOARD_IMAGE=ghcr.io/mngaonkar/agent-board:latest
+AGENT_BOARD_HOST=my-host.tailnet.ts.net
+AGENT_BOARD_PUBLISH_IP=100.x.y.z
+AGENT_BOARD_TOKEN=$(openssl rand -hex 24)
+EOF
+docker compose pull && docker compose up -d
+```
+
+- `AGENT_BOARD_HOST`: the host's name that every agent machine resolves,
+  e.g. its Tailscale name or a LAN name. Agents are told to call the board
+  back on it.
+- `AGENT_BOARD_PUBLISH_IP`: the IP that name resolves to (`tailscale ip -4`,
+  or the host's fixed LAN IP).
+  The port is published there only.
+- `AGENT_BOARD_IMAGE`: pin a version such as `:0.9.4` to upgrade only when you
+  choose.
+
+Check it is up with `docker compose ps` (it should say `healthy`), then open
+`http://<AGENT_BOARD_HOST>:8900` and sign in with the token from `.env`. Next,
+give the board its SSH key (below).
 
 ## How it differs from a native board
 
 - **Address.** Agents call the board back on `AGENT_BOARD_HOST`, the Docker
-  host's Tailscale name. That address belongs to the host, not the container,
+  host's name, e.g. its Tailscale name. That address belongs to the host, not the container,
   so the board listens on `0.0.0.0` inside the container (`--listen`,
   AC-HOST-4). Compose publishes port 8900 on `AGENT_BOARD_PUBLISH_IP` only,
-  which should be the Tailscale IP that the name resolves to.
+  which should be the IP that the name resolves to.
 - **Machines are all SSH.** Inside the container, "this machine" is the
   container. Register the Docker host as an SSH machine, like any other.
 - **State is one volume.** `agent-board_data` holds `control.db`, the vault
@@ -20,15 +54,9 @@ board run directly on a machine, use the one-line installer instead
   wheel from, so agents install the SDK from git (`default_sdk_source` falls
   back to `git`).
 
-## Install
+## Build from source
 
-Each release publishes the image to GitHub Container Registry for amd64 and
-arm64, as `ghcr.io/mngaonkar/agent-board:<version>` and `:latest`. To use it,
-you need only this directory on the Docker host, not the whole repository:
-set `AGENT_BOARD_IMAGE` in `.env`, then run `docker compose pull` before
-`docker compose up -d`.
-
-To build from source instead, copy the repository to the Docker host. Then,
+To build the image yourself, copy the repository to the Docker host. Then,
 in this directory:
 
 ```bash
@@ -37,6 +65,8 @@ sed -i '' "s/^AGENT_BOARD_TOKEN=.*/AGENT_BOARD_TOKEN=$(openssl rand -hex 24)/" .
 chmod 600 .env
 docker compose up -d --build
 ```
+
+## The board's SSH key
 
 Give the board an SSH key, and authorize its public key on every machine it
 will manage:
