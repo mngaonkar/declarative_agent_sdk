@@ -25,9 +25,10 @@ services:
       - --port
       - "8900"
     ports:
-      # Publish on the address AGENT_BOARD_HOST resolves to (the Tailscale IP),
-      # not every interface of the host.
-      - "${AGENT_BOARD_PUBLISH_IP:?set AGENT_BOARD_PUBLISH_IP in .env}:8900:8900"
+      # Publish on the IP AGENT_BOARD_HOST resolves to (e.g. the Tailscale IP),
+      # so only that network reaches the board. Unset, it is every interface
+      # of the host: LAN included, and the internet if the host is exposed.
+      - "${AGENT_BOARD_PUBLISH_IP:-0.0.0.0}:8900:8900"
     volumes:
       - data:/home/board/.agent-board
 
