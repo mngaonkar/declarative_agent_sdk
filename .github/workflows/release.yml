@@ -153,6 +153,9 @@ jobs:
       packages: write
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/agent-board
+      # The build record is in the run summary already; as an artifact it is
+      # only clutter beside the wheel.
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -252,10 +255,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only the wheel job's artifact. With no name, every artifact of the run
+      # is downloaded, including the *.dockerbuild build records that
+      # docker/build-push-action uploads, and those failed the v0.9.4 release.
       - uses: actions/download-artifact@v4
         with:
+          name: wheel-${{ github.sha }}
           path: artifacts
-          merge-multiple: true
 
       - name: Release notes header
         run: |
