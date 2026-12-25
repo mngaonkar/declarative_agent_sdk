@@ -1,6 +1,7 @@
 # agent-board in Docker
 
-Runs the board in a container on a Docker host that is on your tailnet. For a
+Runs the board in a container on a Docker host that every agent machine can
+reach: on the same tailnet, VPN or trusted LAN. For a
 board run directly on a machine, use the one-line installer instead
 ([../../../docs/deployment.md](../../../docs/deployment.md)).
 
@@ -24,9 +25,11 @@ EOF
 docker compose pull && docker compose up -d
 ```
 
-- `AGENT_BOARD_HOST`: the host's Tailscale name. Agents are told to call
-  the board back on it.
-- `AGENT_BOARD_PUBLISH_IP`: the IP that name resolves to (`tailscale ip -4`).
+- `AGENT_BOARD_HOST`: the host's name that every agent machine resolves,
+  e.g. its Tailscale name or a LAN name. Agents are told to call the board
+  back on it.
+- `AGENT_BOARD_PUBLISH_IP`: the IP that name resolves to (`tailscale ip -4`,
+  or the host's fixed LAN IP).
   The port is published there only.
 - `AGENT_BOARD_IMAGE`: pin a version such as `:0.9.4` to upgrade only when you
   choose.
@@ -38,10 +41,10 @@ give the board its SSH key (below).
 ## How it differs from a native board
 
 - **Address.** Agents call the board back on `AGENT_BOARD_HOST`, the Docker
-  host's Tailscale name. That address belongs to the host, not the container,
+  host's name, e.g. its Tailscale name. That address belongs to the host, not the container,
   so the board listens on `0.0.0.0` inside the container (`--listen`,
   AC-HOST-4). Compose publishes port 8900 on `AGENT_BOARD_PUBLISH_IP` only,
-  which should be the Tailscale IP that the name resolves to.
+  which should be the IP that the name resolves to.
 - **Machines are all SSH.** Inside the container, "this machine" is the
   container. Register the Docker host as an SSH machine, like any other.
 - **State is one volume.** `agent-board_data` holds `control.db`, the vault
