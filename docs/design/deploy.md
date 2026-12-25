@@ -199,6 +199,15 @@ host on the tailnet. The user guide is the `README.md` in the same directory.
   `AGENT_BOARD_TOKEN` (AC-SERVER-1).
 - DEPLOY-BOARD-4: Inside the container, "this machine" is the container, so
   every managed machine, the Docker host included, is an SSH machine.
+- DEPLOY-BOARD-5: CI (`.github/workflows/release.yml`, job `docker`) builds
+  the image for amd64 on every push and PR, and starts it as compose does. It
+  passes when `/healthz` answers and `/api/state` returns 401 without the
+  token. A `v*` tag also pushes it for amd64 and arm64 to
+  `ghcr.io/<owner>/agent-board`, tagged `<version>`, `<major>.<minor>` and
+  `latest`. The push happens after the wheel job's tag/version check and
+  before the release is created; the release notes start with the
+  `docker pull` line. `compose.yaml` runs `$AGENT_BOARD_IMAGE` when it is set,
+  otherwise it builds locally.
 
 ## `build-docker.sh`
 

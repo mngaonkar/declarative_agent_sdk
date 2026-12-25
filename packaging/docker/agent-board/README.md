@@ -22,7 +22,14 @@ board run directly on a machine, use the one-line installer instead
 
 ## Install
 
-Copy the repository to the Docker host. Then, in this directory:
+Each release publishes the image to GitHub Container Registry for amd64 and
+arm64, as `ghcr.io/mngaonkar/agent-board:<version>` and `:latest`. To use it,
+you need only this directory on the Docker host, not the whole repository:
+set `AGENT_BOARD_IMAGE` in `.env`, then run `docker compose pull` before
+`docker compose up -d`.
+
+To build from source instead, copy the repository to the Docker host. Then,
+in this directory:
 
 ```bash
 cp env.example .env          # set AGENT_BOARD_HOST and AGENT_BOARD_PUBLISH_IP
@@ -47,8 +54,10 @@ Open `http://<AGENT_BOARD_HOST>:8900` and sign in with the token from `.env`.
 
 ## Update
 
-Copy the new source to the host, then run `docker compose up -d --build`. The
-volume is kept.
+With a released image, set `AGENT_BOARD_IMAGE` to the new version (or keep
+`:latest`), then run `docker compose pull && docker compose up -d`. From
+source, copy the new source to the host and run `docker compose up -d --build`.
+Either way, the volume is kept.
 
 ## Moving an existing board in
 

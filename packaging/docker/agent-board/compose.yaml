@@ -7,7 +7,9 @@ services:
     build:
       context: ../../..
       dockerfile: packaging/docker/agent-board/Dockerfile
-    image: agent-board:latest
+    # A release's image from GitHub Container Registry, e.g.
+    # ghcr.io/mngaonkar/agent-board:0.9.4, or by default the one built here.
+    image: ${AGENT_BOARD_IMAGE:-agent-board:latest}
     restart: unless-stopped
     environment:
       AGENT_BOARD_TOKEN: ${AGENT_BOARD_TOKEN:?set AGENT_BOARD_TOKEN in .env}
