@@ -44,6 +44,7 @@ from declarative_agent_sdk.agent_board import logbook
 from declarative_agent_sdk.agent_board import board_host
 from declarative_agent_sdk.agent_board import mcp_catalog
 from declarative_agent_sdk.agent_board import model_entries
+from declarative_agent_sdk.agent_board import uploads as board_uploads
 from declarative_agent_sdk.agent_board.vault import Vault, VaultError
 from declarative_agent_sdk.agent_board.machines import (
     MachineDriver, MachineError, key_name_for,
@@ -211,6 +212,8 @@ class ControlPlane:
         # What agents are given as AGENT_BOARD_URL: the host exactly as typed,
         # so a name stays a name in their .env.
         self.public_url = board_host.board_url(host, self.port)
+        # The router names attached files' links in agents' prompts.
+        self.router.board_url = self.public_url
         self.app = create_app(self)
 
     # ------------------------------------------------------------------ run
@@ -506,6 +509,9 @@ def create_app(cp: "ControlPlane") -> Starlette:
             # Per-provider endpoints for the create form to fill in.
             "providers": model_catalog.defaults(),
             "auth": bool(cp.token),
+            # Attached files' links are on this address (BOARD-UPLOAD-2); the
+            # page shows them as chips like an agent's file links.
+            "board_url": cp.public_url,
         })
 
     @guard
@@ -903,6 +909,45 @@ def create_app(cp: "ControlPlane") -> Starlette:
             "status": status,
         })
 
+    def board_upload(link: str):
+        """
+        (row, path) when `link` is a file attached on this board, else None.
+
+        Matched on the board's own advertised address, the one its links are
+        made with; an agent's links are on the agent's address.
+        """
+        parsed = urlparse(link or "")
+        if _netloc(link) != _netloc(cp.public_url):
+            return None
+        match = re.match(r"^/files/([^/]+)/([^/]+)$", parsed.path or "")
+        if not match:
+            return None
+        upload_id, name = match.group(1), unquote(match.group(2))
+        row = store.upload(upload_id)
+        path = board_uploads.path_for(store.uploads_dir, upload_id, name)
+        if row is None or path is None or row["name"] != name:
+            return None
+        return row, path
+
+    def serve_upload(row: Dict[str, Any], path: Path) -> Response:
+        """
+        An attached file, as an agent's /files/ route would serve it.
+
+        Active types (HTML, SVG, scripts) go out as plain text, and the
+        sandbox CSP stops the page treating anything here as its own, since
+        these bytes come from whoever had the token, not from the board.
+        """
+        return FileResponse(
+            path,
+            media_type=board_uploads.served_type(str(row["kind"])),
+            filename=str(row["name"]),
+            content_disposition_type="inline",
+            headers={"X-Content-Type-Options": "nosniff",
+                     "Content-Security-Policy": "sandbox",
+                     "Cache-Control": "private, no-store",
+                     "X-Shared-By": "you"},
+        )
+
     def relay_target(link: str):
         """
         (owner, URL to fetch) for an agent file link, or ValueError / LookupError.
@@ -932,7 +977,8 @@ def create_app(cp: "ControlPlane") -> Starlette:
         the answer is a relay URL that carries the ticket instead of the token.
         """
         link = str(need(await body(request), "url"))
-        relay_target(link)                       # refuse what the relay would
+        if board_upload(link) is None:
+            relay_target(link)                   # refuse what the relay would
         ticket = make_ticket(cp.ticket_key, link)
         query = urlencode({"url": link, "ticket": ticket})
         return JSONResponse({"ticket": ticket, "expires": int(ticket.split(".")[0]),
@@ -951,7 +997,12 @@ def create_app(cp: "ControlPlane") -> Starlette:
         still checks the path stays inside its workspace. Authorised by the
         board token, or by a ticket for exactly this link (``file_ticket``).
         """
-        owner, target = relay_target(str(request.query_params.get("url") or ""))
+        link = str(request.query_params.get("url") or "")
+        attached = board_upload(link)
+        if attached is not None:
+            # Attached here: nothing to relay, it is on this board's disk.
+            return serve_upload(*attached)
+        owner, target = relay_target(link)
         # A media element streams by asking for byte ranges; the owner answers
         # them (206), so pass the request and the answer through.
         ask = {k: v for k, v in request.headers.items() if k.lower() in ("range", "if-range")}
@@ -980,6 +1031,47 @@ def create_app(cp: "ControlPlane") -> Starlette:
         passed["X-Shared-By"] = str(owner["qualified"])
         return StreamingResponse(upstream.aiter_bytes(), status_code=upstream.status_code,
                                  headers=passed, background=BackgroundTask(close))
+
+    @guard
+    async def upload_file(request: Request) -> Response:
+        """
+        Attach a file to a channel (BOARD-UPLOAD-1).
+
+        The body is the file itself, named by an X-Filename header — no
+        multipart, so nothing beyond Starlette is needed to read it. The
+        answer carries the link to put in a message.
+        """
+        channel_id = int(request.path_params["channel_id"])
+        if store.channel(channel_id) is None:
+            raise LookupError("no such channel")
+        name = board_uploads.safe_name(unquote(request.headers.get("x-filename", "")))
+        limit = board_uploads.MAX_BYTES
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > limit:
+            raise ValueError(f"{name} is over the {limit // (1024 * 1024)} MB limit")
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > limit:
+                raise ValueError(f"{name} is over the {limit // (1024 * 1024)} MB limit")
+        if not data:
+            raise ValueError(f"{name} is empty")
+        upload_id = board_uploads.new_id()
+        kind = board_uploads.kind_for(name, request.headers.get("content-type", ""))
+        await in_thread(board_uploads.save, store.uploads_dir, upload_id, name, bytes(data))
+        row = await in_thread(store.add_upload, upload_id, channel_id, name, kind, len(data))
+        return JSONResponse({**row, "url": board_uploads.link(cp.public_url, upload_id, name)})
+
+    @guard
+    async def get_upload(request: Request) -> Response:
+        """An attached file, for agents (with the board token) and the page."""
+        upload_id = str(request.path_params["upload_id"])
+        name = str(request.path_params["name"])
+        row = store.upload(upload_id)
+        path = board_uploads.path_for(store.uploads_dir, upload_id, name)
+        if row is None or path is None or row["name"] != name:
+            raise LookupError("no such file on this board")
+        return serve_upload(row, path)
 
     @guard
     async def agent_models(request: Request) -> Response:
@@ -1265,6 +1357,9 @@ def create_app(cp: "ControlPlane") -> Starlette:
         if store.channel(channel_id) is None:
             raise LookupError("no such channel")
         await in_thread(store.delete_channel, channel_id)
+        # Its attached files go with it: nothing links to them any more.
+        for upload_id in await in_thread(store.delete_uploads, channel_id):
+            await in_thread(board_uploads.remove, store.uploads_dir, upload_id)
         bus.publish({"type": "channels"})
         return JSONResponse({"deleted": channel_id})
 
@@ -2175,6 +2270,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
         Route("/api/agents", create_agent, methods=["POST"]),
         Route("/api/models", list_models, methods=["POST"]),
         Route("/api/files/relay", relay_file),
+        Route("/files/{upload_id}/{name}", get_upload),
         Route("/api/files/ticket", file_ticket, methods=["POST"]),
         Route("/api/agents/{agent_id:int}", delete_agent, methods=["DELETE"]),
         Route("/api/agents/metrics", agent_metrics),
@@ -2196,6 +2292,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
               leave_channel, methods=["DELETE"]),
         Route("/api/channels/{channel_id:int}/messages", get_messages),
         Route("/api/channels/{channel_id:int}/messages", post_message, methods=["POST"]),
+        Route("/api/channels/{channel_id:int}/uploads", upload_file, methods=["POST"]),
         Route("/api/channels/{channel_id:int}/halt", set_halt, methods=["POST"]),
         Route("/api/channels/{channel_id:int}/auto-approve",
               set_auto_approve, methods=["POST"]),

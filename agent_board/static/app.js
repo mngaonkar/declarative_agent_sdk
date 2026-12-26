@@ -30,7 +30,7 @@ const el = (tag, cls, text) => {
  * process started. Edit the tree without restarting and the new board asks the
  * old server for routes it does not have — which it answers with a bare 404.
  */
-const EXPECTS_API = 35;
+const EXPECTS_API = 36;
 
 /** An agent's address on the board. The bare name is unique only per machine. */
 const fqn = (agent) => agent.qualified || `${agent.name}.${agent.machine_name}`;
@@ -151,6 +151,7 @@ async function load() {
   state.defaults = data.defaults || {};
   state.providers = data.providers || { endpoints: {}, listable: [] };
   state.modelEntries = data.model_entries || [];
+  state.boardUrl = data.board_url || '';
   setWorking(data.working);
   state.needsAuth = data.auth;
   renderSidebar();
@@ -587,16 +588,20 @@ function sharedFileChip(href) {
   // and an unrelated site's /files/ URL should stay an ordinary link.
   let host = '';
   try { host = new URL(href).host; } catch { return null; }
-  const owner = state.agents.find((a) => {
+  let boardHost = '';
+  try { boardHost = state.boardUrl ? new URL(state.boardUrl).host : ''; } catch { /* none */ }
+  // A file a person attached here (BOARD-UPLOAD-2): served by the board itself.
+  const attached = boardHost && host === boardHost;
+  const owner = attached ? null : state.agents.find((a) => {
     try { return new URL(a.url).host === host; } catch { return false; }
   });
-  if (!owner) return null;
+  if (!owner && !attached) return null;
   let name = match[1];
   try { name = decodeURIComponent(name); } catch { /* keep it encoded */ }
   const chip = el('button', 'file-chip');
   chip.type = 'button';
   chip.append(el('span', 'icon', '📎'), el('span', 'label', name.split('/').pop()));
-  chip.append(el('span', 'meta', `@${fqn(owner)}`));
+  chip.append(el('span', 'meta', attached ? 'attached' : `@${fqn(owner)}`));
   chip.title = href;
   chip.onclick = () => previewShared(href);
   const wrap = el('span', 'file-link');
@@ -790,6 +795,7 @@ async function previewShared(href) {
   }
   const kind = response.headers.get('content-type') || 'application/octet-stream';
   const by = response.headers.get('x-shared-by') || 'an agent';
+  const from = by === 'you' ? 'attached here' : `shared by @${by}`;
   const disposition = response.headers.get('content-disposition') || '';
   const name = (/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition) || [])[1]
     || href.split('/files/')[1].split('?')[0];
@@ -798,7 +804,7 @@ async function previewShared(href) {
   const wrap = el('div', 'file-preview');
   const head = el('div', 'file-head');
   head.append(el('span', 'note', `${decodeURIComponent(name)} · ${kind.split(';')[0]} · ` +
-                 `${compact(blob.size)} bytes · shared by @${by}`));
+                 `${compact(blob.size)} bytes · ${from}`));
   const save = el('a', 'btn small', 'Download');
   save.href = URL.createObjectURL(blob);
   save.download = decodeURIComponent(name);
@@ -3582,6 +3588,36 @@ input.addEventListener('keydown', (event) => {
 input.addEventListener('blur', () => setTimeout(() => mention.close(), 120));
 input.addEventListener('click', () => mention.refresh());
 $('#send').onclick = send;
+$('#attach').onclick = () => $('#attach-input').click();
+$('#attach-input').onchange = (event) => {
+  addFiles(event.target.files);
+  event.target.value = '';              // the same file can be picked again
+};
+// A pasted screenshot arrives as a file on the clipboard.
+input.addEventListener('paste', (event) => {
+  const files = [...(event.clipboardData?.files || [])];
+  if (!files.length) return;
+  event.preventDefault();
+  addFiles(files.map((file, i) => (file.name && file.name !== 'image.png') ? file
+    : new File([file], `pasted-${Date.now()}${i ? '-' + i : ''}.${(file.type.split('/')[1] || 'png')}`,
+               { type: file.type })));
+});
+{
+  const composer = $('#composer');
+  const carriesFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
+  composer.addEventListener('dragover', (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    composer.classList.add('dropping');
+  });
+  composer.addEventListener('dragleave', () => composer.classList.remove('dropping'));
+  composer.addEventListener('drop', (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    composer.classList.remove('dropping');
+    addFiles(event.dataTransfer.files);
+  });
+}
 
 /* ── @ typeahead ─────────────────────────────────────────────────────── */
 
@@ -3721,14 +3757,79 @@ const mention = {
   },
 };
 
+/*
+ * Attachments (BOARD-UPLOAD-1). Files wait here until Send; then each is
+ * uploaded to the channel and its link goes in the message, where agents
+ * read it like any other file link and the page shows it as a chip.
+ */
+const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;   // what an agent's write_link will fetch
+const pendingFiles = [];
+
+function addFiles(files) {
+  for (const file of files) {
+    if (file.size > UPLOAD_MAX_BYTES) {
+      toast(`${file.name} is over 25 MB — agents could not fetch it`, true);
+      continue;
+    }
+    if (!file.size) { toast(`${file.name} is empty`, true); continue; }
+    pendingFiles.push(file);
+  }
+  renderAttachments();
+}
+
+function renderAttachments() {
+  const strip = $('#attachments');
+  strip.replaceChildren(...pendingFiles.map((file, index) => {
+    const chip = el('span', 'file-chip pending');
+    chip.append(el('span', 'icon', '📎'), el('span', 'label', file.name),
+                el('span', 'meta', `${compact(file.size)} bytes`));
+    const remove = el('button', 'remove', '×');
+    remove.type = 'button';
+    remove.title = 'Remove';
+    remove.onclick = () => { pendingFiles.splice(index, 1); renderAttachments(); };
+    chip.append(remove);
+    return chip;
+  }));
+  strip.classList.toggle('hidden', !pendingFiles.length);
+}
+
+/* The file is the body, named by a header: the server reads no multipart. */
+async function uploadFile(channelId, file) {
+  const headers = {
+    'X-Filename': encodeURIComponent(file.name),
+    'Content-Type': file.type || 'application/octet-stream',
+  };
+  if (token.get()) headers.Authorization = `Bearer ${token.get()}`;
+  const response = await fetch(`/api/channels/${channelId}/uploads`,
+                               { method: 'POST', headers, body: file });
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`${file.name}: ${answer.error || response.statusText}`);
+  return answer.url;
+}
+
 async function send() {
-  const text = input.value.trim();
-  if (!text || state.channelId == null) return;
+  const typed = input.value.trim();
+  if ((!typed && !pendingFiles.length) || state.channelId == null) return;
   mention.close();
+  const channelId = state.channelId;
+  const files = pendingFiles.splice(0);
+  renderAttachments();
   input.value = '';
   input.style.height = 'auto';
+  let text = typed;
   try {
-    const result = await api(`/api/channels/${state.channelId}/messages`, {
+    const links = [];
+    for (const file of files) links.push(await uploadFile(channelId, file));
+    text = [typed, ...links].filter(Boolean).join('\n');
+  } catch (error) {
+    toast(`Upload failed — ${error.message}. Nothing was sent.`, true);
+    input.value = typed;
+    pendingFiles.push(...files);
+    renderAttachments();
+    return;
+  }
+  try {
+    const result = await api(`/api/channels/${channelId}/messages`, {
       method: 'POST', body: JSON.stringify({ text }),
     });
     if (!result.dispatched.length && /@/.test(text) === false) {

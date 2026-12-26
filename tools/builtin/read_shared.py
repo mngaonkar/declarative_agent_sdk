@@ -41,12 +41,12 @@ def read_shared(url: str, max_chars: int = DEFAULT_MAX_CHARS) -> str:
         The file's text, marked as shared data, or a description of a file
         that is not text.
     """
-    from declarative_agent_sdk.tools.builtin._links import is_share_link
+    from declarative_agent_sdk.tools.builtin._links import board_headers, is_share_link
     if not is_share_link(url):
         return "Error: that is not an agent file link (expected http://<agent>/files/<path>)"
     limit = max(1, min(int(max_chars or DEFAULT_MAX_CHARS), HARD_MAX_CHARS))
     try:
-        result = _fetch(url, limit)
+        result = _fetch(url, limit, headers=board_headers(url))
     except httpx.TransportError as direct:
         # The owner may be on a network this agent cannot reach. The board
         # reaches every agent it manages, and relays shared links without
@@ -94,7 +94,9 @@ def _fetch(url: str, limit: int, params=None, headers=None) -> str:
 
     if not kind.lower().startswith(_TEXTUAL):
         return (f"Shared file is {kind}, {size} bytes — not text, so it is not "
-                "shown here. Ask the owner for a text form if you need its content.")
+                "shown here. To use it (an image, a PDF, any file your tools can "
+                "open), save it to your workspace with write_link and work on "
+                "the copy; or ask the owner for a text form.")
 
     text = bytes(body).decode("utf-8", "replace")
     note = ""

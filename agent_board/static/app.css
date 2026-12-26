@@ -217,6 +217,15 @@ body:has(.banner:not(.hidden)) .layout { height: calc(100vh - 38px); }
 .composer-row { display: flex; gap: 8px; align-items: flex-end; }
 .typing, .hint { min-height: 16px; font-size: 11px; color: var(--dim); font-family: var(--mono); }
 .input-wrap { position: relative; flex: 1; min-width: 0; }
+/* Files waiting to go with the next message. */
+.btn.attach { padding: 6px 9px; }
+.attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.attachments .pending { cursor: default; }
+.attachments .pending .remove {
+  border: 0; background: none; color: var(--dim); cursor: pointer; padding: 0 0 0 2px; font: inherit;
+}
+.attachments .pending .remove:hover { color: var(--danger); }
+.composer.dropping { outline: 2px dashed var(--accent); outline-offset: -4px; }
 
 /* @ typeahead */
 .mention-pop {

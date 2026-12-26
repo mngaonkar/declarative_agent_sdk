@@ -126,7 +126,8 @@ stream and the static UI.
 | POST | `/api/model-entries/test`, `/infer`, `/import` | check an endpoint; a test conversation; import agents' settings (AC-MODELS-6, 9, 7) |
 | GET | `/api/agents/{id}/logs`, `/logs/download` | AC-SERVER-10 |
 | POST | `/api/models` | list a provider's models for the create form |
-| GET | `/api/files/relay` | AC-SERVER-8 |
+| GET | `/api/files/relay` | AC-SERVER-8; also files attached here (BOARD-UPLOAD-2) |
+| GET | `/files/{id}/{name}` | a file attached to a channel (BOARD-UPLOAD-2) |
 | GET / POST | `/api/mcp` | the MCP catalog and presets; add an entry (MCP-CAT-1) |
 | GET | `/api/mcp/registry?search=&cursor=&official=` | search the MCP Registry (MCP-CAT-13), or only official publishers (MCP-CAT-14); 502 when it cannot be read |
 | PUT / DELETE | `/api/mcp/{id}` | edit (optionally updating attached agents) or delete (MCP-CAT-9) |
@@ -139,6 +140,7 @@ stream and the static UI.
 | POST | `/api/channels/{id}/clear` | ROUTER-CTX-2 |
 | POST / DELETE | `/api/channels/{id}/members[/{agent_id}]` | join / leave |
 | GET / POST | `/api/channels/{id}/messages` | read / post (posting dispatches) |
+| POST | `/api/channels/{id}/uploads` | attach a file (BOARD-UPLOAD-1) |
 | POST | `/api/channels/{id}/halt`, `/auto-approve` | ROUTER-HALT-1, ROUTER-APPR-2 |
 | GET | `/api/channels/{id}/jobs` | the channel's jobs, newest first (ROUTER-JOB-4) |
 | POST | `/api/jobs/{id}/check`, `/cancel` | poll now; ask the agent to cancel (ROUTER-JOB-5) |
@@ -152,7 +154,8 @@ stream and the static UI.
 | GET | `/api/events` | SSE stream of board events |
 
 **Tests:** `tests/test_agent_board.py`, `tests/test_board_logs.py`,
-`tests/test_bind_address.py`, `tests/test_file_tickets.py`.
+`tests/test_bind_address.py`, `tests/test_file_tickets.py`,
+`tests/test_board_uploads.py`.
 
 ## `agent_board/board_host.py`
 

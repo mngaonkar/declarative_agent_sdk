@@ -1,7 +1,49 @@
 # agent-board support modules — design spec
 
 Code: `agent_board/config.py`, `agent_board/catalog.py`,
-`agent_board/metrics.py`, `agent_board/logbook.py`.
+`agent_board/metrics.py`, `agent_board/logbook.py`, `agent_board/uploads.py`.
+
+## `agent_board/uploads.py`
+
+**Does:** files a person attaches to a channel, for agents to use as input.
+Stored under `uploads/<id>/<name>` beside the database (so inside the Docker
+volume) and served at `<board>/files/<id>/<name>`: the shape of an agent's
+own file links, so agents read them with `read_shared`, save them with
+`write_link`, and the page shows them as chips, with nothing new on either
+side.
+
+**Rules:**
+
+- BOARD-UPLOAD-1: `POST /api/channels/{id}/uploads` takes the file as the
+  request body, named by an `X-Filename` header (percent-encoded; no
+  multipart). It is refused (400) when empty or over `MAX_BYTES` (25 MB,
+  what `write_link` will fetch), and 404 for an unknown channel. The name
+  is made one safe path segment (`safe_name`: letters, digits, `.`, `-`,
+  `_`; no leading dot; at most 120 characters, keeping the extension). The
+  type is the browser's, else guessed from the name. The answer is the
+  stored row plus `url`, the link to put in a message. Each file gets a new
+  random 16-hex id.
+- BOARD-UPLOAD-2: `GET /files/{id}/{name}` serves the file with the board
+  token, like `/api/*`; the id and name must both match. HTML, XHTML, SVG,
+  XML and scripts are served as `text/plain` (still text to an agent, never
+  a page on the board's origin), with `nosniff`, `Content-Security-Policy:
+  sandbox` and `no-store`. The relay (AC-SERVER-8) and file tickets
+  (AC-SERVER-13) accept these links too, serving them from disk, so the
+  page's chips, thumbnails, previews and video player work unchanged.
+  `/api/state` gives `board_url`, the address the links are made on.
+- BOARD-UPLOAD-3: A message whose text holds links to files attached on
+  this board gets an "Attached to this message" note after it in the
+  agent's prompt: the links, and to read text files with `read_shared` and
+  save anything else with `write_link` before working on it. A message with
+  none gets no note.
+- BOARD-UPLOAD-4: Deleting a channel deletes its uploads' rows and files.
+
+**Interface:** `new_id()`, `valid_id(id)`, `safe_name(name)`,
+`kind_for(name, declared)`, `served_type(kind)`, `path_for(root, id,
+name)`, `save(root, id, name, data)`, `remove(root, id)`, `link(board_url,
+id, name)`, `MAX_BYTES`.
+
+**Tests:** `tests/test_board_uploads.py`.
 
 ## `agent_board/config.py`
 

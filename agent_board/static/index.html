@@ -99,7 +99,11 @@
 
     <div class="composer" id="composer" hidden>
       <div class="typing" id="typing"></div>
+      <div class="attachments hidden" id="attachments"></div>
       <div class="composer-row">
+        <button class="btn attach" id="attach" type="button"
+                title="Attach files for the agents — or paste or drop them here">📎</button>
+        <input type="file" id="attach-input" multiple hidden>
         <div class="input-wrap">
           <ul class="mention-pop hidden" id="mention-pop" role="listbox"></ul>
           <textarea id="input" rows="1" autocomplete="off"

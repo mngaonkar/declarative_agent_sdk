@@ -32,6 +32,28 @@ class LinkError(Exception):
     """A link that could not be fetched; the message is for the model."""
 
 
+def board_headers(url: str) -> Dict[str, str]:
+    """
+    The board token, for a link on the board's own address, else nothing.
+
+    A person's attached files are served by the board at <board>/files/<id>/
+    <name> and need its token, which an agent the board created holds. The
+    token goes only to that address: a link elsewhere is another agent's,
+    and sending it there would hand the board's key to whoever runs it.
+    """
+    board = (board_env("URL") or "").rstrip("/")
+    token = board_env("TOKEN") or ""
+    if not board or not token:
+        return {}
+    url = (url or "").strip()
+    if not url.startswith(board + "/files/"):
+        return {}
+    from urllib.parse import urlparse
+    if urlparse(url).netloc != urlparse(board).netloc:
+        return {}
+    return {"Authorization": f"Bearer {token}"}
+
+
 def is_share_link(url: str) -> bool:
     url = (url or "").strip()
     if not SHARE_LINK.match(url):
@@ -55,7 +77,7 @@ def download(url: str, max_bytes: int = MAX_BYTES) -> Tuple[bytes, str]:
             "that is not an agent file link (expected http(s)://<agent address>/files/<path>). "
             "Use web_request for other URLs.")
     try:
-        return _get(url, max_bytes)
+        return _get(url, max_bytes, headers=board_headers(url))
     except httpx.TransportError as direct:
         board = (board_env("URL") or "").rstrip("/")
         if not board:
