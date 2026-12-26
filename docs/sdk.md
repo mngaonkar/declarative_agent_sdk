@@ -627,7 +627,8 @@ wheel, and a syntax check of the deploy scripts. The build is uploaded as a
 release with the wheel, sdist and `SHA256SUMS`; the tag must match the built
 version. Every run also builds the agent-board image and smoke-tests it. A tag
 pushes it for amd64 and arm64 to `ghcr.io/mngaonkar/agent-board`, tagged with
-the version and `latest`, before the release is created.
+the version and `latest`, before the release is created. A merge to master
+pushes it too, tagged `edge` and `sha-<commit>`; a pull request never does.
 
 ---
 

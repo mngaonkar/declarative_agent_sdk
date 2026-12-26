@@ -147,9 +147,11 @@ More: [docs/agent-board.md](docs/agent-board.md#run-it-from-a-checkout).
 
 ### 3. Docker image
 
-Each release publishes the board as an image for amd64 and arm64:
-`ghcr.io/mngaonkar/agent-board`, tagged `<version>` and `latest`. It is
-public. On the Docker host, all you need is the compose file:
+The board is published as an image for amd64 and arm64:
+`ghcr.io/mngaonkar/agent-board`. Each release is tagged `<version>` and
+`latest`. Every merge to master is also tagged `edge`, plus `sha-<commit>`,
+for following master between releases. It is public. On the Docker host, all
+you need is the compose file:
 
 ```bash
 mkdir agent-board && cd agent-board
@@ -174,7 +176,7 @@ run `docker compose up -d`.
 | `AGENT_BOARD_HOST` | The address agents are told to call back on, passed as `--host`. Use the Docker host's name, e.g. its Tailscale name or a LAN name, not an address of the container. |
 | `AGENT_BOARD_PUBLISH_IP` | Recommended. The host IP that port 8900 is published on, e.g. its Tailscale IP (`tailscale ip -4`) or fixed LAN IP. `AGENT_BOARD_HOST` must resolve to it. If it's unset, the port is published on every interface of the host, which also exposes the board to its LAN, and to the internet if the host is reachable from there. |
 | `AGENT_BOARD_TOKEN` | The API token. Required. |
-| `AGENT_BOARD_IMAGE` | The image to run. Pin a version, e.g. `ghcr.io/mngaonkar/agent-board:0.9.4`, to upgrade only when you choose. If it's unset, compose builds the image from a checkout. |
+| `AGENT_BOARD_IMAGE` | The image to run. Pin a version, e.g. `ghcr.io/mngaonkar/agent-board:0.9.4`, to upgrade only when you choose. Use `:edge` to follow master, or `:sha-<commit>` to pin one merge. If it's unset, compose builds the image from a checkout. |
 
 The container always listens with `--listen 0.0.0.0`, and only the published
 port reaches it. Data (`control.db`, `secret.key`, logs, and the board's SSH
