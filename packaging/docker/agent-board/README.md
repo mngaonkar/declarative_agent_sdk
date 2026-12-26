@@ -28,9 +28,11 @@ docker compose pull && docker compose up -d
 - `AGENT_BOARD_HOST`: the host's name that every agent machine resolves,
   e.g. its Tailscale name or a LAN name. Agents are told to call the board
   back on it.
-- `AGENT_BOARD_PUBLISH_IP`: the IP that name resolves to (`tailscale ip -4`,
-  or the host's fixed LAN IP).
-  The port is published there only.
+- `AGENT_BOARD_PUBLISH_IP` (recommended): the IP that name resolves to
+  (`tailscale ip -4`, or the host's fixed LAN IP). The port is published
+  there only. Leave it out to publish on every interface of the host; that
+  also exposes the board to the host's LAN, and to the internet if the host
+  is reachable from there.
 - `AGENT_BOARD_IMAGE`: pin a version such as `:0.9.4` to upgrade only when you
   choose.
 
@@ -43,8 +45,9 @@ give the board its SSH key (below).
 - **Address.** Agents call the board back on `AGENT_BOARD_HOST`, the Docker
   host's name, e.g. its Tailscale name. That address belongs to the host, not the container,
   so the board listens on `0.0.0.0` inside the container (`--listen`,
-  AC-HOST-4). Compose publishes port 8900 on `AGENT_BOARD_PUBLISH_IP` only,
-  which should be the IP that the name resolves to.
+  AC-HOST-4). Compose publishes port 8900 on `AGENT_BOARD_PUBLISH_IP`, which
+  should be the IP that the name resolves to, or on every interface of the
+  host when it is unset.
 - **Machines are all SSH.** Inside the container, "this machine" is the
   container. Register the Docker host as an SSH machine, like any other.
 - **State is one volume.** `agent-board_data` holds `control.db`, the vault
@@ -60,7 +63,7 @@ To build the image yourself, copy the repository to the Docker host. Then,
 in this directory:
 
 ```bash
-cp env.example .env          # set AGENT_BOARD_HOST and AGENT_BOARD_PUBLISH_IP
+cp env.example .env          # set AGENT_BOARD_HOST (and AGENT_BOARD_PUBLISH_IP)
 sed -i '' "s/^AGENT_BOARD_TOKEN=.*/AGENT_BOARD_TOKEN=$(openssl rand -hex 24)/" .env
 chmod 600 .env
 docker compose up -d --build

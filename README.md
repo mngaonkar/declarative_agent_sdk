@@ -172,7 +172,7 @@ run `docker compose up -d`.
 | Variable | What |
 |----------|------|
 | `AGENT_BOARD_HOST` | The address agents are told to call back on, passed as `--host`. Use the Docker host's name, e.g. its Tailscale name or a LAN name, not an address of the container. |
-| `AGENT_BOARD_PUBLISH_IP` | The host IP that port 8900 is published on, e.g. its Tailscale IP (`tailscale ip -4`) or fixed LAN IP. `AGENT_BOARD_HOST` must resolve to it. |
+| `AGENT_BOARD_PUBLISH_IP` | Recommended. The host IP that port 8900 is published on, e.g. its Tailscale IP (`tailscale ip -4`) or fixed LAN IP. `AGENT_BOARD_HOST` must resolve to it. If it's unset, the port is published on every interface of the host, which also exposes the board to its LAN, and to the internet if the host is reachable from there. |
 | `AGENT_BOARD_TOKEN` | The API token. Required. |
 | `AGENT_BOARD_IMAGE` | The image to run. Pin a version, e.g. `ghcr.io/mngaonkar/agent-board:0.9.4`, to upgrade only when you choose. If it's unset, compose builds the image from a checkout. |
 
