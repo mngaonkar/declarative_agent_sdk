@@ -38,6 +38,7 @@ files that read them.
 | `max_step_retries` | 3 | Consecutive tool failures before the agent must ask for help. |
 | `max_no_tool_continues` | 4 | Rounds without a tool call before the loop pushes for an answer. |
 | `history_limit` | 48 | Messages kept per session. |
+| `context_window` | asked of the server | Tokens. The oldest history is dropped as a prompt nears it (LEAN-LOOP-15). |
 | `tool_payload_keep`, `tool_payload_max_chars` | 3, 2000 | How old large tool results are shortened (LEAN-LOOP-7). |
 | `retry_malformed_tool_calls` | 0 | Extra attempts when the server cannot parse a tool call (LEAN-LLM-3). |
 
@@ -45,7 +46,7 @@ files that read them.
 
 | Key | Runtime | Meaning |
 |---|---|---|
-| `context_window`, `enable_truncation`, `truncate_strategy`, `safety_margin` | adk, deepagent | Trim the input to fit the model's context (CORE-TOK-1). |
+| `context_window`, `enable_truncation`, `truncate_strategy`, `safety_margin` | adk, deepagent | Trim the input to fit the model's context (CORE-TOK-1). `context_window` is also lean's, above. |
 | `input_key_map` | adk, deepagent | Map workflow state keys into the prompt. |
 | `middleware`, `subagents`, `interrupt_on` | deepagent | Passed to `create_deep_agent`. |
 

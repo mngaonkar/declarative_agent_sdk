@@ -3133,10 +3133,14 @@ class TestPerRuntimeProperties:
 
     def test_truncation_belongs_to_adk_and_deepagent(self):
         lean, adk, deep = self._keys("lean"), self._keys("adk"), self._keys("deepagent")
-        for key in ("enable_truncation", "context_window", "truncate_strategy",
-                    "safety_margin"):
+        for key in ("enable_truncation", "truncate_strategy", "safety_margin"):
             assert key in adk and key in deep
             assert key not in lean
+
+    def test_the_context_window_reaches_every_runtime(self):
+        """lean budgets its history by it (LEAN-LOOP-15); the others truncate."""
+        for framework in ("lean", "adk", "deepagent"):
+            assert "context_window" in self._keys(framework)
 
     def test_the_common_settings_reach_everything(self):
         shared = self._keys("lean") & self._keys("adk") & self._keys("deepagent")

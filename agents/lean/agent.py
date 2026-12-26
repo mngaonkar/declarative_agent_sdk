@@ -101,9 +101,10 @@ class LeanAIAgent(BaseAgent):
         tool_payload_keep: Optional[int] = None,
         tool_payload_max_chars: Optional[int] = None,
         publish_url: Optional[str] = None,
+        # Tokens; None asks the model server (LEAN-LOOP-15).
+        context_window: Optional[int] = None,
         # accepted for factory parity; unused
         output_key: Optional[str] = None,
-        context_window: Optional[int] = None,
         enable_truncation: bool = False,
         truncate_strategy: str = "end",
         safety_margin: int = 100,
@@ -181,6 +182,7 @@ class LeanAIAgent(BaseAgent):
             max_no_tool_continues=max_no_tool_continues,
             tools_approval_required=tools_approval_required,
             auto_approve=AUTO_APPROVE_TOOLS | mcp_auto,
+            context_window=context_window,
             **({} if history_limit is None else {"history_limit": history_limit}),
             **({} if tool_payload_keep is None
                else {"tool_payload_keep": tool_payload_keep}),

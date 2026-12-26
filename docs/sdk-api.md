@@ -131,6 +131,7 @@ Additional parameters:
 | `max_step_retries` | `3` | Retries of a failed step |
 | `max_no_tool_continues` | `4` | Nudges when the model stops without calling a tool and without saying it's done |
 | `history_limit` | `None` | Messages of conversation kept |
+| `context_window` | `None` (asked of the server) | Tokens; the oldest history is dropped as a prompt nears it |
 | `tool_payload_keep`, `tool_payload_max_chars` | `3`, `2000` | Older large tool payloads are shortened in place |
 | `retry_malformed_tool_calls` | `None` (0) | Extra attempts when the server can't parse a tool call |
 

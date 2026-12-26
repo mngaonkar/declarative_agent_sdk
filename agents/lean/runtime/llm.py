@@ -49,6 +49,19 @@ _MALFORMED_TOOL_CALL = (
 )
 
 
+# Asking the server its context size happens once, before the first request;
+# it must not hold that request up for long when the server does not answer.
+CONTEXT_PROBE_TIMEOUT = 5.0
+
+
+def _positive_int(value: Any) -> Optional[int]:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
 def _is_malformed_tool_call(detail: str) -> bool:
     lowered = (detail or "").lower()
     return all(marker in lowered for marker in _MALFORMED_TOOL_CALL)
@@ -104,6 +117,10 @@ class LeanLLMClient:
         # asked, it returns them in <thought> tags, which the loop shows and
         # keeps out of the history (THINK-1).
         self._ask_thoughts = "generativelanguage.googleapis.com" in self.base_url
+        # The server's own count of the last request's prompt, from `usage`.
+        # The loop divides what it sent by this to learn how many characters
+        # a token is for this model and this chat template (LEAN-LOOP-15).
+        self.last_prompt_tokens: Optional[int] = None
 
     def _payload(
         self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]]
@@ -119,6 +136,49 @@ class LeanLLMClient:
         if self._ask_thoughts:
             payload["extra_body"] = {"google": {"thinking_config": {"include_thoughts": True}}}
         return payload
+
+    def discover_context_window(self) -> Optional[int]:
+        """
+        The context size the server was started with, in tokens, or None.
+
+        Asked of the server rather than configured, because it is a property
+        of how the server was launched (`--ctx-size`, `--max-model-len`), and
+        a copy in agent.yaml goes stale the day someone restarts the server
+        with a different one.
+
+        - vLLM: `GET <base>/models` lists the model with `max_model_len`.
+        - llama.cpp: `GET <root>/props` has
+          `default_generation_settings.n_ctx`, the size of one slot. Its
+          `/v1/models` reports only the size the model was *trained* with,
+          which is not the limit a request is refused at.
+
+        Hosted APIs answer neither; they get None, and only `history_limit`
+        bounds their history unless `context_window` is set.
+        """
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
+        def get(url: str) -> Optional[Dict[str, Any]]:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=CONTEXT_PROBE_TIMEOUT) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+            except Exception as exc:     # any failure only means "not known"
+                logger.debug(f"[llm] context probe {url}: {exc}")
+                return None
+            return data if isinstance(data, dict) else None
+
+        models = get(f"{self.base_url}/models") or {}
+        entries = [m for m in models.get("data") or [] if isinstance(m, dict)]
+        named = [m for m in entries if m.get("id") == self.model] or entries
+        for entry in named:
+            size = _positive_int(entry.get("max_model_len"))
+            if size:
+                return size
+
+        root = re.sub(r"/v1$", "", self.base_url)
+        props = get(f"{root}/props") or {}
+        settings = props.get("default_generation_settings") or {}
+        return _positive_int(settings.get("n_ctx")) or _positive_int(props.get("n_ctx"))
 
     def _adapt(self, detail: str) -> bool:
         if "max_completion_tokens" in detail and self._token_key == "max_tokens":
@@ -142,6 +202,7 @@ class LeanLLMClient:
         tools: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """One completion round. Returns the assistant message dict."""
+        self.last_prompt_tokens = None      # a failed call must not leave a stale count
         if not self.api_key:
             raise LLMError(
                 "no API key configured — set OPENAI_API_KEY or pass api_key="
@@ -219,6 +280,7 @@ class LeanLLMClient:
             raise LLMError("API returned no choices")
 
         usage = data.get("usage") or {}
+        self.last_prompt_tokens = _positive_int(usage.get("prompt_tokens"))
         if usage:
             logger.debug(
                 "[llm] tokens prompt=%s completion=%s",
