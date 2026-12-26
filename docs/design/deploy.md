@@ -208,7 +208,9 @@ host on the tailnet. The user guide is the `README.md` in the same directory.
   `ghcr.io/<owner>/agent-board`, tagged `<version>`, `<major>.<minor>` and
   `latest`. The push happens after the wheel job's tag/version check and
   before the release is created; the release notes start with the
-  `docker pull` line. `compose.yaml` runs `$AGENT_BOARD_IMAGE` when it is set,
+  `docker pull` line. A push to master also pushes it, tagged `edge` and
+  `sha-<short commit>`, never `latest` or a version; a pull request never
+  pushes. The run summary lists a `docker pull` line per tag. `compose.yaml` runs `$AGENT_BOARD_IMAGE` when it is set,
   otherwise it builds locally.
 
 ## `build-docker.sh`

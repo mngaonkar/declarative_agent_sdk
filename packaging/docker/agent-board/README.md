@@ -8,8 +8,9 @@ board run directly on a machine, use the one-line installer instead
 ## Quick start
 
 Each release publishes the image to GitHub Container Registry for amd64 and
-arm64, as `ghcr.io/mngaonkar/agent-board:<version>` and `:latest`. It is
-public, so no `docker login` is needed. On the Docker host you need only
+arm64, as `ghcr.io/mngaonkar/agent-board:<version>` and `:latest`. Every
+merge to master publishes `:edge` and `:sha-<commit>` too. It is public, so
+no `docker login` is needed. On the Docker host you need only
 `compose.yaml`, not the repository:
 
 ```bash
@@ -34,7 +35,8 @@ docker compose pull && docker compose up -d
   also exposes the board to the host's LAN, and to the internet if the host
   is reachable from there.
 - `AGENT_BOARD_IMAGE`: pin a version such as `:0.9.4` to upgrade only when you
-  choose.
+  choose. `:edge` follows master; `:sha-<commit>` pins one merge, for
+  rolling back.
 
 Check it is up with `docker compose ps` (it should say `healthy`), then open
 `http://<AGENT_BOARD_HOST>:8900` and sign in with the token from `.env`. Next,
@@ -87,8 +89,9 @@ Open `http://<AGENT_BOARD_HOST>:8900` and sign in with the token from `.env`.
 
 ## Update
 
-With a released image, set `AGENT_BOARD_IMAGE` to the new version (or keep
-`:latest`), then run `docker compose pull && docker compose up -d`. From
+With a published image, set `AGENT_BOARD_IMAGE` to the new version (or keep
+`:latest`, or `:edge` to follow master), then run
+`docker compose pull && docker compose up -d`. From
 source, copy the new source to the host and run `docker compose up -d --build`.
 Either way, the volume is kept.
 
