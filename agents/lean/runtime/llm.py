@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -47,6 +48,13 @@ _MALFORMED_TOOL_CALL = (
     "failed to parse tool call arguments",
     "parse error at line",
 )
+
+
+# A name lookup or connection that fails is retried after these pauses before
+# the turn is given up (LEAN-LLM-8). The failures seen were a resolver that
+# stopped answering for 10-15 s; a single blip ended the whole turn.
+NETWORK_RETRY_DELAYS = (2.0, 5.0)
+_sleep = time.sleep                     # replaced in tests
 
 
 # Asking the server its context size happens once, before the first request;
@@ -180,6 +188,13 @@ class LeanLLMClient:
         settings = props.get("default_generation_settings") or {}
         return _positive_int(settings.get("n_ctx")) or _positive_int(props.get("n_ctx"))
 
+    def _network_pause(self, delays: List[float], exc: BaseException) -> None:
+        delay = delays.pop(0)
+        logger.warning(
+            f"[llm] {self.base_url} unreachable ({exc}); retrying in {delay:g}s "
+            f"({len(delays)} more after this)")
+        _sleep(delay)
+
     def _adapt(self, detail: str) -> bool:
         if "max_completion_tokens" in detail and self._token_key == "max_tokens":
             self._token_key = "max_completion_tokens"
@@ -216,7 +231,8 @@ class LeanLLMClient:
 
         last_detail = ""
         tool_call_retries = int(self.retry_malformed_tool_calls or 0)
-        for _ in range(3 + tool_call_retries):
+        network_retries = list(NETWORK_RETRY_DELAYS)
+        for _ in range(3 + tool_call_retries + len(network_retries)):
             body = json.dumps(self._payload(messages, tools)).encode("utf-8")
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
             try:
@@ -260,11 +276,25 @@ class LeanLLMClient:
             except urllib.error.URLError as exc:
                 reason = getattr(exc, "reason", exc)
                 if isinstance(reason, TimeoutError):
+                    # Not retried, like a read timeout: it already cost the wait.
                     raise LLMError(
                         f"could not reach {self.base_url} within "
                         f"{self.timeout:g}s (connection timed out)"
                     ) from exc
-                raise LLMError(f"network error talking to {self.base_url}: {exc}") from exc
+                last_detail = f"network error talking to {self.base_url}: {exc}"
+                if network_retries:
+                    self._network_pause(network_retries, exc)
+                    continue
+                raise LLMError(last_detail) from exc
+            except ConnectionError as exc:
+                # A dropped connection (reset, closed without a reply) arrives
+                # as itself rather than as URLError, and used to escape the
+                # loop as a bare exception.
+                last_detail = f"connection to {self.base_url} dropped: {exc}"
+                if network_retries:
+                    self._network_pause(network_retries, exc)
+                    continue
+                raise LLMError(last_detail) from exc
             except json.JSONDecodeError as exc:
                 raise LLMError(f"could not parse API response: {exc}") from exc
             break

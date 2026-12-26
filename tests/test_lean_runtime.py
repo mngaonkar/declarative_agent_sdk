@@ -1416,3 +1416,86 @@ class TestContextWindowDiscovery:
         client = self._client()
         client.chat([{"role": "user", "content": "hi"}])
         assert client.last_prompt_tokens == 1234
+
+
+class TestNetworkRetry:
+    """
+    LEAN-LLM-8. The agent's resolver stopped answering for 10-15 s and the
+    turn ended with "Temporary failure in name resolution" — one blip, the
+    whole turn lost.
+    """
+
+    @staticmethod
+    def _client():
+        from declarative_agent_sdk.agents.lean.runtime.llm import LeanLLMClient
+        return LeanLLMClient(model="m", api_key="k", base_url="http://srv:8000/v1")
+
+    @staticmethod
+    def _script(monkeypatch, outcomes):
+        """Each call to urlopen takes the next outcome: an exception or a reply."""
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        import io
+        calls, pauses = [], []
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return _Resp(json.dumps(outcome).encode())
+
+        monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+        monkeypatch.setattr(llm, "_sleep", pauses.append)
+        return calls, pauses
+
+    _OK = {"choices": [{"message": {"role": "assistant", "content": "hi"}}]}
+
+    @staticmethod
+    def _dns():
+        import socket
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        return llm.urllib.error.URLError(
+            socket.gaierror(-3, "Temporary failure in name resolution"))
+
+    def test_a_failed_lookup_is_retried(self, monkeypatch):
+        calls, pauses = self._script(monkeypatch, [self._dns(), self._OK])
+        assert self._client().chat([{"role": "user", "content": "x"}])["content"] == "hi"
+        assert len(calls) == 2
+        assert pauses == [2.0]
+
+    def test_a_dropped_connection_is_retried(self, monkeypatch):
+        import http.client
+        calls, pauses = self._script(monkeypatch, [
+            http.client.RemoteDisconnected("closed"), ConnectionResetError(), self._OK])
+        assert self._client().chat([{"role": "user", "content": "x"}])["content"] == "hi"
+        assert pauses == [2.0, 5.0]
+
+    def test_it_gives_up_with_a_readable_error(self, monkeypatch):
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        calls, pauses = self._script(monkeypatch, [self._dns(), self._dns(), self._dns()])
+        with pytest.raises(llm.LLMError) as excinfo:
+            self._client().chat([{"role": "user", "content": "x"}])
+        assert "name resolution" in str(excinfo.value)
+        assert len(calls) == 3 and pauses == [2.0, 5.0]
+
+    def test_a_dropped_connection_that_persists_is_an_llm_error(self, monkeypatch):
+        """It used to escape chat() as a bare ConnectionResetError."""
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        self._script(monkeypatch, [ConnectionResetError()] * 3)
+        with pytest.raises(llm.LLMError):
+            self._client().chat([{"role": "user", "content": "x"}])
+
+    def test_a_connect_timeout_is_still_not_retried(self, monkeypatch):
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        calls, pauses = self._script(monkeypatch, [
+            llm.urllib.error.URLError(TimeoutError("timed out")), self._OK])
+        with pytest.raises(llm.LLMError):
+            self._client().chat([{"role": "user", "content": "x"}])
+        assert len(calls) == 1 and pauses == []

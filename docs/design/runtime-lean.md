@@ -96,9 +96,13 @@ turns loop events into `AgentEvent`s.
   `/v1/models` reports only the training size). Any failure is None, never
   an error; each probe waits at most 5 s. `last_prompt_tokens` holds the
   last reply's `usage.prompt_tokens`, None after a failed call.
+- LEAN-LLM-8: A failed name lookup, refused connection or dropped connection
+  is retried after 2 s and again after 5 s (`NETWORK_RETRY_DELAYS`), then
+  raises `LLMError`. A resolver that stops answering for a few seconds would
+  otherwise end the turn. Timeouts are still not retried (LEAN-LLM-4).
 
 **Tests:** `tests/test_lean_runtime.py` (`TestMalformedToolCall`,
-`TestContextWindowDiscovery`).
+`TestContextWindowDiscovery`, `TestNetworkRetry`).
 
 ## `agents/lean/runtime/loop.py`
 
