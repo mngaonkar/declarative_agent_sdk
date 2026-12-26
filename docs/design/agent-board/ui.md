@@ -64,6 +64,14 @@ and form templates.
   clicking it previews the file through the relay (AC-SERVER-8), with a
   download button. Text and Markdown show as text, raster images as an
   image; videos stream (AC-UI-BOARD-7).
+- AC-UI-BOARD-11: A 📎 button beside the input attaches files; pasting
+  (a screenshot) or dropping files on the composer does too. They wait as
+  chips (name, size, ×) until Send, which uploads each (BOARD-UPLOAD-1) and
+  sends the message with their links, one per line after the text; a
+  message may be only attachments. If an upload fails nothing is sent, and
+  the text and files are kept. Files over 25 MB or empty are refused before
+  upload. A link on the board's own address (`board_url`) is a chip like an
+  agent's (AC-UI-BOARD-3), marked "attached" instead of an owner.
 - AC-UI-BOARD-6: A link to a raster image (png, jpg, gif, webp, bmp, avif;
   never SVG) also shows a thumbnail under its chip. It is fetched through the
   relay once it scrolls into view, with the token in a header, once per page;

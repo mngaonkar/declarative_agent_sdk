@@ -180,6 +180,18 @@ CREATE TABLE IF NOT EXISTS models (
     updated  TEXT NOT NULL
 );
 
+-- Files a person attached to a channel (agent_board/uploads.py). The bytes are
+-- in uploads/<id>/<name> beside this database; the row says whose they are.
+CREATE TABLE IF NOT EXISTS uploads (
+    id          TEXT PRIMARY KEY,
+    channel_id  INTEGER NOT NULL,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    created     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_uploads_channel ON uploads(channel_id);
+
 CREATE TABLE IF NOT EXISTS agent_mcp (
     agent_id  INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     server_id INTEGER NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
@@ -732,6 +744,34 @@ class Store:
 
     def delete_channel(self, channel_id: int) -> None:
         self._write("DELETE FROM channels WHERE id = ?", (channel_id,))
+
+    # --------------------------------------------------------------- uploads
+
+    @property
+    def uploads_dir(self) -> Path:
+        """Where attached files live: beside the database, so in its volume."""
+        return self.path.parent / "uploads"
+
+    def add_upload(self, upload_id: str, channel_id: int, name: str, kind: str,
+                   size: int) -> Dict[str, Any]:
+        self._write(
+            "INSERT INTO uploads (id, channel_id, name, kind, size, created) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (upload_id, channel_id, name, kind, int(size), _now()))
+        return self.upload(upload_id) or {}
+
+    def upload(self, upload_id: str) -> Optional[Dict[str, Any]]:
+        return self._row("SELECT * FROM uploads WHERE id = ?", (upload_id,))
+
+    def channel_uploads(self, channel_id: int) -> List[Dict[str, Any]]:
+        return self._rows("SELECT * FROM uploads WHERE channel_id = ? ORDER BY created",
+                          (channel_id,))
+
+    def delete_uploads(self, channel_id: int) -> List[str]:
+        """Forget a channel's uploads; returns their ids, for the files to go too."""
+        ids = [row["id"] for row in self.channel_uploads(channel_id)]
+        self._write("DELETE FROM uploads WHERE channel_id = ?", (channel_id,))
+        return ids
 
     def set_halted(self, channel_id: int, halted: bool) -> None:
         self._write("UPDATE channels SET halted = ? WHERE id = ?", (int(halted), channel_id))

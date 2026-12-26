@@ -60,6 +60,10 @@ state.
   agent is on (NULL: its own settings). An entry still named by an agent
   cannot be deleted; `update_model_entry` keeps the stored key unless given
   one ('' removes it).
+- AC-STORE-17: `uploads` (BOARD-UPLOAD-1): id (16 hex), channel, name,
+  type, size, created. `uploads_dir` is `uploads/` beside the database.
+  `delete_uploads(channel)` forgets a channel's rows and returns their ids,
+  for the files to be removed too.
 - AC-STORE-6: `upsert_agent` records an install result or an `--list` entry,
   matched by machine and name. `prune_agents` drops records of agents no
   longer on the machine.

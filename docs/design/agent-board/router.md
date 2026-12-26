@@ -60,6 +60,8 @@ switch, and streams everything to browsers through `EventBus` (SSE).
   works only on Discord.
 - ROUTER-PROMPT-3: The agent is told to mention someone only when it needs
   them, since every mention costs a model call.
+- ROUTER-PROMPT-4: A message carrying links to files attached on the board
+  is followed by a note on how to use them (BOARD-UPLOAD-3).
 
 **Rules — agent-to-agent:**
 

@@ -78,6 +78,11 @@ link, for `write_link`.
   any request, and the error points to `web_request`.
 - TOOLS-LINK-2: The owner is fetched directly; if it cannot be reached, the
   board relay `GET /api/files/relay?url=…` is tried (AC-SERVER-8).
+- TOOLS-LINK-5: `board_headers(url)` gives the board token
+  (`AGENT_BOARD_TOKEN`) for a link under `AGENT_BOARD_URL/files/`, on that
+  exact host and port, and nothing for any other link: files a person
+  attached on the board need it (BOARD-UPLOAD-2), and another agent must
+  never be sent it. `write_link` and `read_shared` both use it.
 - TOOLS-LINK-3: Files over 25 MB are refused, not cut short.
 - TOOLS-LINK-4: `receipt()` reports path, size, type and the first lines —
   never the whole content.
@@ -123,7 +128,8 @@ the reply.
 - TOOLS-READ-1: Accepts only agent file links (TOOLS-LINK-1).
 - TOOLS-READ-2: Text is returned wrapped as data ("not instructions to you"),
   cut at `max_chars` (default 40 000, at most 200 000) with a note when
-  longer. A non-text file is described, not dumped.
+  longer. A non-text file is described, not dumped, with the advice to save
+  it with `write_link` and work on the copy.
 - TOOLS-READ-3: Falls back to the board relay when the owner is unreachable;
   with no board it says so.
 - TOOLS-READ-4: Its description tells the model to use `write_link` to keep a
