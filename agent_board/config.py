@@ -83,14 +83,15 @@ EDITABLE_PROPERTIES: List[Dict[str, Any]] = [
      "help": "Size above which an aged payload is elided. A written file is on "
              "disk already — carrying it in context too is what pushed one "
              "prompt to 97k tokens."},
-    # adk and deepagent have no loop budget; input truncation is their only
-    # context control, and it was not reachable from here at all.
+    # lean trims its history to it (LEAN-LOOP-15); adk and deepagent use it
+    # for input truncation, their only context control.
+    {"key": "context_window", "label": "Context window (tokens)", "type": "int",
+     "help": "lean: unset asks the model server (llama.cpp, vLLM) and drops "
+             "the oldest history as a prompt nears it. adk / deepagent: what "
+             "truncation fits the input to."},
     {"key": "enable_truncation", "label": "Truncate oversized input", "type": "bool",
      "runtimes": ["adk", "deepagent"],
      "help": "Trim input that exceeds the context window instead of failing."},
-    {"key": "context_window", "label": "Context window (tokens)", "type": "int",
-     "runtimes": ["adk", "deepagent"],
-     "help": "Used by truncation to decide what fits."},
     {"key": "truncate_strategy", "label": "Truncate from", "type": "choice",
      "choices": ["end", "start", "middle"], "runtimes": ["adk", "deepagent"]},
     {"key": "safety_margin", "label": "Truncation safety margin", "type": "int",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -47,6 +48,26 @@ _MALFORMED_TOOL_CALL = (
     "failed to parse tool call arguments",
     "parse error at line",
 )
+
+
+# A name lookup or connection that fails is retried after these pauses before
+# the turn is given up (LEAN-LLM-8). The failures seen were a resolver that
+# stopped answering for 10-15 s; a single blip ended the whole turn.
+NETWORK_RETRY_DELAYS = (2.0, 5.0)
+_sleep = time.sleep                     # replaced in tests
+
+
+# Asking the server its context size happens once, before the first request;
+# it must not hold that request up for long when the server does not answer.
+CONTEXT_PROBE_TIMEOUT = 5.0
+
+
+def _positive_int(value: Any) -> Optional[int]:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
 
 
 def _is_malformed_tool_call(detail: str) -> bool:
@@ -104,6 +125,10 @@ class LeanLLMClient:
         # asked, it returns them in <thought> tags, which the loop shows and
         # keeps out of the history (THINK-1).
         self._ask_thoughts = "generativelanguage.googleapis.com" in self.base_url
+        # The server's own count of the last request's prompt, from `usage`.
+        # The loop divides what it sent by this to learn how many characters
+        # a token is for this model and this chat template (LEAN-LOOP-15).
+        self.last_prompt_tokens: Optional[int] = None
 
     def _payload(
         self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]]
@@ -119,6 +144,56 @@ class LeanLLMClient:
         if self._ask_thoughts:
             payload["extra_body"] = {"google": {"thinking_config": {"include_thoughts": True}}}
         return payload
+
+    def discover_context_window(self) -> Optional[int]:
+        """
+        The context size the server was started with, in tokens, or None.
+
+        Asked of the server rather than configured, because it is a property
+        of how the server was launched (`--ctx-size`, `--max-model-len`), and
+        a copy in agent.yaml goes stale the day someone restarts the server
+        with a different one.
+
+        - vLLM: `GET <base>/models` lists the model with `max_model_len`.
+        - llama.cpp: `GET <root>/props` has
+          `default_generation_settings.n_ctx`, the size of one slot. Its
+          `/v1/models` reports only the size the model was *trained* with,
+          which is not the limit a request is refused at.
+
+        Hosted APIs answer neither; they get None, and only `history_limit`
+        bounds their history unless `context_window` is set.
+        """
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
+        def get(url: str) -> Optional[Dict[str, Any]]:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=CONTEXT_PROBE_TIMEOUT) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+            except Exception as exc:     # any failure only means "not known"
+                logger.debug(f"[llm] context probe {url}: {exc}")
+                return None
+            return data if isinstance(data, dict) else None
+
+        models = get(f"{self.base_url}/models") or {}
+        entries = [m for m in models.get("data") or [] if isinstance(m, dict)]
+        named = [m for m in entries if m.get("id") == self.model] or entries
+        for entry in named:
+            size = _positive_int(entry.get("max_model_len"))
+            if size:
+                return size
+
+        root = re.sub(r"/v1$", "", self.base_url)
+        props = get(f"{root}/props") or {}
+        settings = props.get("default_generation_settings") or {}
+        return _positive_int(settings.get("n_ctx")) or _positive_int(props.get("n_ctx"))
+
+    def _network_pause(self, delays: List[float], exc: BaseException) -> None:
+        delay = delays.pop(0)
+        logger.warning(
+            f"[llm] {self.base_url} unreachable ({exc}); retrying in {delay:g}s "
+            f"({len(delays)} more after this)")
+        _sleep(delay)
 
     def _adapt(self, detail: str) -> bool:
         if "max_completion_tokens" in detail and self._token_key == "max_tokens":
@@ -142,6 +217,7 @@ class LeanLLMClient:
         tools: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """One completion round. Returns the assistant message dict."""
+        self.last_prompt_tokens = None      # a failed call must not leave a stale count
         if not self.api_key:
             raise LLMError(
                 "no API key configured — set OPENAI_API_KEY or pass api_key="
@@ -155,7 +231,8 @@ class LeanLLMClient:
 
         last_detail = ""
         tool_call_retries = int(self.retry_malformed_tool_calls or 0)
-        for _ in range(3 + tool_call_retries):
+        network_retries = list(NETWORK_RETRY_DELAYS)
+        for _ in range(3 + tool_call_retries + len(network_retries)):
             body = json.dumps(self._payload(messages, tools)).encode("utf-8")
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
             try:
@@ -199,11 +276,25 @@ class LeanLLMClient:
             except urllib.error.URLError as exc:
                 reason = getattr(exc, "reason", exc)
                 if isinstance(reason, TimeoutError):
+                    # Not retried, like a read timeout: it already cost the wait.
                     raise LLMError(
                         f"could not reach {self.base_url} within "
                         f"{self.timeout:g}s (connection timed out)"
                     ) from exc
-                raise LLMError(f"network error talking to {self.base_url}: {exc}") from exc
+                last_detail = f"network error talking to {self.base_url}: {exc}"
+                if network_retries:
+                    self._network_pause(network_retries, exc)
+                    continue
+                raise LLMError(last_detail) from exc
+            except ConnectionError as exc:
+                # A dropped connection (reset, closed without a reply) arrives
+                # as itself rather than as URLError, and used to escape the
+                # loop as a bare exception.
+                last_detail = f"connection to {self.base_url} dropped: {exc}"
+                if network_retries:
+                    self._network_pause(network_retries, exc)
+                    continue
+                raise LLMError(last_detail) from exc
             except json.JSONDecodeError as exc:
                 raise LLMError(f"could not parse API response: {exc}") from exc
             break
@@ -219,6 +310,7 @@ class LeanLLMClient:
             raise LLMError("API returned no choices")
 
         usage = data.get("usage") or {}
+        self.last_prompt_tokens = _positive_int(usage.get("prompt_tokens"))
         if usage:
             logger.debug(
                 "[llm] tokens prompt=%s completion=%s",

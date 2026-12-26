@@ -1137,18 +1137,23 @@ function contextCell(report) {
     td.title = 'This agent has not been addressed since it started.';
     return td;
   }
-  const hot = report.history_limit && top.messages >= report.history_limit;
+  const hot = (report.history_limit && top.messages >= report.history_limit)
+    || (report.trim_at_tokens && top.prompt_tokens >= report.trim_at_tokens);
   const value = el('span', `mono${hot ? ' warn-text' : ''}`,
                    `~${compact(top.prompt_tokens)} tok`);
   td.append(value);
   const note = [`${top.messages} msgs`];
   if (report.history_limit) note.push(`limit ${report.history_limit}`);
+  if (report.context_window) note.push(`window ${compact(report.context_window)}`);
   if (report.session_count > 1) note.push(`${report.session_count} sessions`);
   if (top.elided_messages) note.push(`${top.elided_messages} trimmed`);
   td.append(el('div', 'note', note.join(' · ')));
   td.title = `~${top.prompt_tokens} tokens estimated from ${top.prompt_chars} `
     + `characters: ${report.system_prompt_chars} of system prompt plus `
-    + `${top.chars} of history. Sent on every request in this session.`;
+    + `${top.chars} of history. Sent on every request in this session.`
+    + (report.trim_at_tokens
+      ? ` Past ~${report.trim_at_tokens} tokens the oldest history is dropped.`
+      : '');
   return td;
 }
 

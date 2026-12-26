@@ -264,10 +264,18 @@ largest session's estimated prompt tokens, its message count, and the
 conversation getting slower as it goes on, and nothing outside the agent
 process knows it between requests.
 
-Token counts there are estimated at four characters per token and labelled `~`.
-Exact counts would need the agent to tokenise its whole history on every poll,
-and the question being asked — *is this context big?* — does not need that
-precision.
+Token counts there are estimated and labelled `~`: characters divided by the
+characters-per-token ratio the model server reported for the agent's last
+request (3.5 before the first). Exact counts would need the agent to tokenise
+its whole history on every poll, and the question being asked — *is this
+context big?* — does not need that precision.
+
+When the agent knows its model's context window — from `context_window`, or
+asked of a llama.cpp or vLLM server — the column shows it (`window 32k`) and
+turns amber as the prompt nears the point where the agent starts dropping its
+oldest history. That trimming is what keeps a long channel conversation from
+failing with the server's "exceeds the available context size"; the agent says
+so in the job's progress when it happens.
 
 **Version, per agent.** The **Version** column shows which SDK build each
 agent runs, as `0.9.3 · c7366f7 +changes 1a2b3c4d`: the version, the commit it
@@ -489,7 +497,8 @@ saved.
 | `max_tool_iterations` | ✓ | | |
 | `history_limit` | ✓ | | |
 | `tool_payload_keep` / `tool_payload_max_chars` | ✓ | | |
-| `enable_truncation`, `context_window`, `truncate_strategy`, `safety_margin` | | ✓ | ✓ |
+| `context_window` | ✓ | ✓ | ✓ |
+| `enable_truncation`, `truncate_strategy`, `safety_margin` | | ✓ | ✓ |
 
 The split is not arbitrary: the loop budgets are lean's own — it is the only
 runtime whose loop this SDK writes — while adk and deepagent manage context by

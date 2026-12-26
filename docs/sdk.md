@@ -423,7 +423,8 @@ Works the same in all three runtimes (`lean`, `adk`, `deepagent`). Design:
 | `max_tool_iterations` / `max_step_retries` / `max_no_tool_continues` / `history_limit` | int | runtime default | Loop limits |
 | `retry_malformed_tool_calls` | int | `0` | **lean.** A quantized model emitting a long document as one escaped JSON string sometimes breaks the string, and the server rejects the call. `0` ends the turn with an explanation; `1` retries, at the cost of another full generation |
 | `tool_payload_keep` / `tool_payload_max_chars` | int | `3` / `2000` | **lean.** Recent tool interactions kept verbatim, and the size above which older ones are elided. A file the agent wrote is on disk already; carrying it in context too is what turns a 7k prompt into 97k. `0` disables |
-| `enable_truncation` / `context_window` / `truncate_strategy` / `safety_margin` | | `false` / — / `end` / `100` | Optional token truncation |
+| `context_window` | int | asked of the server | **lean.** The model's context in tokens. Before each request the oldest history is dropped once the prompt passes 90% of the window less the reply's room, down to 60%, so a long conversation cannot overflow the server. Unset, it is read from llama.cpp (`/props`) or vLLM (`/v1/models`); hosted APIs report nothing, so set it there, or only `history_limit` applies. **adk / deepagent:** what truncation fits the input to |
+| `enable_truncation` / `truncate_strategy` / `safety_margin` | | `false` / `end` / `100` | **adk / deepagent.** Optional token truncation |
 
 ### Examples
 

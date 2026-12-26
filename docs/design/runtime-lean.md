@@ -90,8 +90,19 @@ turns loop events into `AgentEvent`s.
   (`generativelanguage.googleapis.com`) the request asks for the model's
   thoughts (`extra_body.google.thinking_config.include_thoughts`); if the
   server refuses that field, it is dropped and the call retried (THINK-1).
+- LEAN-LLM-7: `discover_context_window()` asks the server its context size:
+  vLLM's `max_model_len` from `GET <base>/models`, else llama.cpp's
+  `default_generation_settings.n_ctx` from `GET <root>/props` (its
+  `/v1/models` reports only the training size). Any failure is None, never
+  an error; each probe waits at most 5 s. `last_prompt_tokens` holds the
+  last reply's `usage.prompt_tokens`, None after a failed call.
+- LEAN-LLM-8: A failed name lookup, refused connection or dropped connection
+  is retried after 2 s and again after 5 s (`NETWORK_RETRY_DELAYS`), then
+  raises `LLMError`. A resolver that stops answering for a few seconds would
+  otherwise end the turn. Timeouts are still not retried (LEAN-LLM-4).
 
-**Tests:** `tests/test_lean_runtime.py` (`TestMalformedToolCall`).
+**Tests:** `tests/test_lean_runtime.py` (`TestMalformedToolCall`,
+`TestContextWindowDiscovery`, `TestNetworkRetry`).
 
 ## `agents/lean/runtime/loop.py`
 
@@ -150,6 +161,7 @@ decides whether the turn is finished.
 - LEAN-LOOP-11: History is trimmed to `history_limit` messages without
   starting in the middle of a tool block. If no earlier cut gives a valid
   tool chain, it cuts later instead (keeping less, never everything).
+  LEAN-LOOP-15 bounds the same history by size.
 - LEAN-LOOP-12: A tool call whose arguments arrive but are not a JSON object
   is repaired as soon as it is received: its arguments become
   `{"_unreadable_arguments": <length>}`, so the history stays valid. The
@@ -172,11 +184,28 @@ decides whether the turn is finished.
   that answers no open call of the assistant message before it (a stray or a
   duplicate) is removed. OpenAI rejects the whole request for one, so a
   session left broken would otherwise fail every turn from then on.
+- LEAN-LOOP-15: Token budget. Before each request the prompt — system
+  prompt, history and tool schemas — is estimated in tokens at the
+  characters-per-token ratio the server reported for the previous request
+  (`usage.prompt_tokens`; 3.5 before the first). The budget is the context
+  window less the reply's room (`max_tokens`, 4096 when unset, at most a
+  quarter of the window). Past `CONTEXT_TRIM_AT` (90%) of the budget the
+  oldest history is dropped down to `CONTEXT_TRIM_TO` (60%), cut as in
+  LEAN-LOOP-11 and kept in the stored history. The deep cut is for the
+  prefix cache: trimming one message per turn would change the prefix every
+  turn. The message that started the turn, and everything after it, is never
+  dropped; when that alone is too big the request is sent and the server's
+  error ends the turn (LEAN-LOOP-10). A trim is reported as a `status`
+  event. The window is `context_window` when set, else asked of the server
+  once (LEAN-LLM-7), a failed probe again after 5 minutes. With no window
+  known, only `history_limit` applies.
 
 **Interface:** `LeanLoop.run(query, session_id)`, `resume(session_id,
-approved)`, `reset(session_id)`, `reset_all()`, `context_report()`.
+approved)`, `reset(session_id)`, `reset_all()`, `context_report()`, which
+also gives `context_window`, `trim_at_tokens` and `chars_per_token`.
 
-**Tests:** `tests/test_lean_runtime.py`, `tests/test_file_tools.py`
+**Tests:** `tests/test_lean_runtime.py` (`TestContextBudget` for
+LEAN-LOOP-15), `tests/test_file_tools.py`
 (`TestMalformedRecovery`), `tests/test_unreadable_tool_calls.py`,
 `tests/test_lean_overlapping_turns.py`, `tests/test_job_progress.py`.
 

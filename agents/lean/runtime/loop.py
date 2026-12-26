@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -154,6 +155,7 @@ class PendingApproval:
     no_tool_continues: int = 0
     tools_used_this_turn: bool = False
     generation: int = 0
+    query: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -168,6 +170,24 @@ class LoopEvent:
 
 
 MAX_MALFORMED_RECOVERIES = 2
+
+# Token-budget window (LEAN-LOOP-15). The budget is the context window less
+# the reply's room. Past TRIM_AT of it the oldest history goes, down to TRIM_TO.
+# The gap between the two is deliberate: a server's prefix cache is a prefix
+# match, and dropping one message per turn would change the prefix — and
+# re-read the whole prompt — on every turn. Cutting deep once keeps the next
+# several turns cached.
+CONTEXT_TRIM_AT = 0.9
+CONTEXT_TRIM_TO = 0.6
+# Characters per token until the server has reported a real count. Lower than
+# the usual four on purpose: overestimating trims a little early, while
+# underestimating sends a request the server refuses.
+DEFAULT_CHARS_PER_TOKEN = 3.5
+# Room for the reply when the client sets no max_tokens.
+DEFAULT_OUTPUT_RESERVE = 4096
+# How long to wait before asking a server that did not say its context size
+# again: a server that was down at the first request may be up by the next.
+CONTEXT_PROBE_RETRY_S = 300.0
 
 # What a tool call's arguments become when they are not a JSON object. The
 # history is re-sent on every request and llama.cpp parses each past call's
@@ -284,6 +304,10 @@ class _TurnState:
     superseded: bool = False
     late_tool: str = ""
     late_output: str = ""
+    # The message that started the turn. The token budget never drops it or
+    # anything after it: a turn that lost its own question would carry on
+    # working without knowing what for.
+    query: Optional[Dict[str, Any]] = None
 
 
 class LeanLoop:
@@ -311,6 +335,8 @@ class LeanLoop:
         tool_payload_max_chars: int = 2000,
         tools_approval_required: bool = True,
         auto_approve: Optional[set] = None,
+        # Tokens. None or 0 asks the server (LEAN-LOOP-15).
+        context_window: Optional[int] = None,
     ) -> None:
         self.client = client
         self.tools = tools
@@ -324,6 +350,10 @@ class LeanLoop:
         self.tool_payload_max_chars = tool_payload_max_chars
         self.tools_approval_required = tools_approval_required
         self.auto_approve = set(auto_approve or AUTO_APPROVE_TOOLS)
+        self.context_window = int(context_window or 0) or None
+        self._discovered_window: Optional[int] = None
+        self._window_probed_at: Optional[float] = None
+        self._chars_per_token = DEFAULT_CHARS_PER_TOKEN
 
         self._history: Dict[str, List[Dict[str, Any]]] = {}
         self._pending: Dict[str, PendingApproval] = {}
@@ -364,7 +394,7 @@ class LeanLoop:
                 "session": session_id,
                 "messages": len(history),
                 "chars": chars,
-                "tokens": _approx_tokens(chars),
+                "tokens": self._tokens(chars),
                 # Elided payloads are the difference between this history and
                 # the one that would have been sent without trimming.
                 "elided_messages": sum(
@@ -372,12 +402,17 @@ class LeanLoop:
                     if "chars elided" in str(message.get("content") or "")
                 ),
                 "prompt_chars": chars + len(system),
-                "prompt_tokens": _approx_tokens(chars + len(system)),
+                "prompt_tokens": self._tokens(chars + len(system)),
             })
         sessions.sort(key=lambda entry: entry["chars"], reverse=True)
+        window = self.context_window or self._discovered_window
+        budget = self._budget(window) if window else None
         return {
             "system_prompt_chars": len(system),
-            "system_prompt_tokens": _approx_tokens(len(system)),
+            "system_prompt_tokens": self._tokens(len(system)),
+            "chars_per_token": round(self._chars_per_token, 2),
+            "context_window": window,
+            "trim_at_tokens": int(budget * CONTEXT_TRIM_AT) if budget else None,
             "history_limit": self.history_limit,
             "tool_payload_keep": self.tool_payload_keep,
             "tool_payload_max_chars": self.tool_payload_max_chars,
@@ -428,8 +463,16 @@ class LeanLoop:
     def _trim(self, history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if len(history) <= self.history_limit:
             return history
-        cut = len(history) - self.history_limit
-        # Never start mid tool-response block.
+        return self._cut(history, len(history) - self.history_limit)
+
+    @staticmethod
+    def _valid_cut(history: List[Dict[str, Any]], cut: int) -> int:
+        """
+        The nearest index to `cut` that leaves a valid tool chain after it.
+
+        Never starts mid tool-response block; walks earlier (keeping more)
+        until the suffix is valid, and later only when nothing earlier is.
+        """
         while cut < len(history) and history[cut].get("role") == "tool":
             cut += 1
         # Walk cut earlier until the kept suffix has a valid tool-call chain
@@ -443,10 +486,119 @@ class LeanLoop:
             cut = start
             while cut < len(history) - 1 and not _tool_chain_valid(history[cut:]):
                 cut += 1
-        trimmed = history[cut:]
+        return cut
+
+    def _cut(self, history: List[Dict[str, Any]], cut: int) -> List[Dict[str, Any]]:
+        trimmed = history[self._valid_cut(history, cut):]
         # Last resort: fill any remaining holes rather than send an invalid list.
         _close_open_tool_calls(trimmed, reason="Dropped by history trim.")
         return trimmed
+
+    # ── Token budget (LEAN-LOOP-15) ─────────────────────────────────────
+
+    def _tokens(self, chars: int) -> int:
+        """Tokens for `chars`, at the ratio the server last reported."""
+        return int(round(chars / self._chars_per_token))
+
+    def _window(self) -> Optional[int]:
+        """The context window: configured, else asked of the server once."""
+        if self.context_window:
+            return self.context_window
+        if self._discovered_window:
+            return self._discovered_window
+        now = time.monotonic()
+        if (self._window_probed_at is not None
+                and now - self._window_probed_at < CONTEXT_PROBE_RETRY_S):
+            return None
+        self._window_probed_at = now
+        discover = getattr(self.client, "discover_context_window", None)
+        if not callable(discover):
+            return None
+        try:
+            window = discover()
+        except Exception as exc:          # a probe failure is "not known"
+            logger.debug(f"[loop] context window probe failed: {exc}")
+            window = None
+        # Only a real number: a backend without the probe (or a test double)
+        # must leave the budget off, not set it to whatever it returned.
+        if _is_count(window):
+            self._discovered_window = window
+            logger.info(f"[loop] context window {window} tokens (from the server)")
+        return self._discovered_window
+
+    def _budget(self, window: int) -> int:
+        """Tokens a prompt may use: the window less the reply's room."""
+        reserve = getattr(self.client, "max_tokens", None)
+        if not _is_count(reserve):
+            reserve = DEFAULT_OUTPUT_RESERVE
+        # A max_tokens near the window would leave no room at all; a quarter is
+        # the most the reply is given here.
+        return window - min(reserve, window // 4)
+
+    def _fit_window(
+        self,
+        messages: List[Dict[str, Any]],
+        history: List[Dict[str, Any]],
+        sent_chars: int,
+        turn: "_TurnState",
+    ) -> Optional[str]:
+        """
+        Drop the oldest history once the prompt nears the context window.
+
+        Returns a status line when something was dropped, else None. Like
+        payload elision (LEAN-LOOP-7) the cut is made in the stored history
+        and kept, so the prefix settles again after one turn.
+        """
+        window = self._window()
+        if not window:
+            return None
+        budget = self._budget(window)
+        estimate = self._tokens(sent_chars)
+        if estimate <= budget * CONTEXT_TRIM_AT:
+            return None
+
+        # Never past the turn's own question; without one, keep the newest.
+        limit = len(history) - 1
+        if turn.query is not None:
+            for index, message in enumerate(history):
+                if message is turn.query:
+                    limit = index
+                    break
+        target = budget * CONTEXT_TRIM_TO
+        cut, dropped = 0, 0
+        while cut < limit and estimate - dropped > target:
+            dropped += self._tokens(_message_chars(history[cut]))
+            cut += 1
+        cut = min(self._valid_cut(history, cut), limit)
+        if cut <= 0:
+            logger.warning(
+                f"[loop] prompt ~{estimate} tokens is over the {budget}-token "
+                "budget, and nothing before this turn is left to drop")
+            return None
+
+        mirrored = (len(messages) == len(history) + 1
+                    and all(a is b for a, b in zip(messages[1:], history)))
+        kept = self._cut(history, cut)
+        kept_ids = {id(message) for message in kept}
+        removed = [message for message in history if id(message) not in kept_ids]
+        history[:] = kept
+        if mirrored:
+            messages[1:] = history
+        else:
+            gone = {id(message) for message in removed}
+            messages[:] = [m for m in messages if id(m) not in gone]
+        freed = sum(self._tokens(_message_chars(m)) for m in removed)
+        logger.info(
+            f"[loop] prompt ~{estimate} of a {window}-token window: dropped the "
+            f"{len(removed)} oldest messages (~{freed} tokens)")
+        return (f"Context near its limit (~{estimate:,} of {window:,} tokens): "
+                f"dropped the {len(removed)} oldest messages of this conversation.")
+
+    def _learn_ratio(self, sent_chars: int) -> None:
+        """Characters per token, from the server's count of what was sent."""
+        tokens = getattr(self.client, "last_prompt_tokens", None)
+        if _is_count(tokens) and sent_chars > 0:
+            self._chars_per_token = min(8.0, max(1.0, sent_chars / tokens))
 
     def _elide_old_payloads(self, history: List[Dict[str, Any]]) -> int:
         """
@@ -521,7 +673,8 @@ class LeanLoop:
         generation = self._begin_turn(session_id)
         _drop_orphan_tool_messages(history)
 
-        history.append({"role": "user", "content": query})
+        query_msg = {"role": "user", "content": query}
+        history.append(query_msg)
         history[:] = self._trim(history)
 
         messages: List[Dict[str, Any]] = [
@@ -529,7 +682,8 @@ class LeanLoop:
         ]
         messages.extend(history)
 
-        turn = _TurnState(session_id=session_id, generation=generation)
+        turn = _TurnState(session_id=session_id, generation=generation,
+                          query=query_msg)
         yield from self._drive(
             session_id, messages, history, self.max_tool_iterations, turn
         )
@@ -554,6 +708,7 @@ class LeanLoop:
             tools_used_this_turn=pending.tools_used_this_turn,
             session_id=session_id,
             generation=pending.generation,
+            query=pending.query,
         )
         if self._stale(turn):
             yield self._superseded_event(turn)
@@ -585,6 +740,7 @@ class LeanLoop:
                     no_tool_continues=turn.no_tool_continues,
                     tools_used_this_turn=turn.tools_used_this_turn,
                     generation=turn.generation,
+                    query=turn.query,
                 )
                 yield from self._approval_event(call)
                 return
@@ -701,13 +857,21 @@ class LeanLoop:
             # `messages` holds the same dicts as `history`, so this reaches both.
             self._elide_old_payloads(history)
 
+            schemas = self.tools.schemas()
+            tool_chars = len(json.dumps(schemas)) if schemas else 0
+            sent_chars = sum(_message_chars(m) for m in messages) + tool_chars
+            trimmed = self._fit_window(messages, history, sent_chars, turn)
+            if trimmed:
+                yield LoopEvent(kind="status", text=trimmed)
+                sent_chars = sum(_message_chars(m) for m in messages) + tool_chars
+
             # Progress for whoever is watching (the board's Jobs window): the
             # model call is often the longest part of a step.
             turn.model_calls += 1
             yield LoopEvent(kind="status",
                             text=f"Waiting for the model (call {turn.model_calls})")
             try:
-                message = self.client.chat(messages, tools=self.tools.schemas())
+                message = self.client.chat(messages, tools=schemas)
             except MalformedToolCall as exc:
                 # Nothing ran and nothing was added to the conversation, so the
                 # turn is recoverable: say what happened and ask for the same
@@ -729,6 +893,8 @@ class LeanLoop:
             except LLMError as exc:
                 yield LoopEvent(kind="error", text=f"LLM error: {exc}")
                 return
+
+            self._learn_ratio(sent_chars)
 
             if self._stale(turn):
                 # Answered after a newer message took over: dropped, unread.
@@ -839,6 +1005,7 @@ class LeanLoop:
                         no_tool_continues=turn.no_tool_continues,
                         tools_used_this_turn=turn.tools_used_this_turn,
                         generation=turn.generation,
+                        query=turn.query,
                     )
                     yield from self._approval_event(call)
                     return
@@ -1153,15 +1320,9 @@ def _message_chars(message: Dict[str, Any]) -> int:
     return total
 
 
-def _approx_tokens(chars: int) -> int:
-    """
-    Tokens, counted when tiktoken is available and estimated when it is not.
-
-    Counting needs the text; this only has a length, so it is deliberately an
-    estimate — four characters per token, which is close enough for "is the
-    context big?" and is labelled as approximate everywhere it is shown.
-    """
-    return int(round(chars / 4))
+def _is_count(value: Any) -> bool:
+    """A positive int, and not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _elide_mark(dropped: int) -> str:

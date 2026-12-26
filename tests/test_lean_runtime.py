@@ -1153,3 +1153,349 @@ class TestGeminiThoughts:
         sent = self._run(monkeypatch, "https://generativelanguage.googleapis.com/v1beta/openai",
                          refuse=True)
         assert len(sent) == 2 and "extra_body" not in sent[1]
+
+
+class _BudgetClient:
+    """
+    A model server with a context window that counts what it is sent at
+    `ratio` characters per token and reports it in `usage`, as a real one does.
+    """
+
+    def __init__(self, window=None, max_tokens=4000, ratio=4.0):
+        self.window = window
+        self.max_tokens = max_tokens
+        self.ratio = ratio
+        self.last_prompt_tokens = None
+        self.probes = 0
+        self.sent = []
+
+    def discover_context_window(self):
+        self.probes += 1
+        return self.window
+
+    def chat(self, messages, tools=None):
+        from declarative_agent_sdk.agents.lean.runtime.loop import _message_chars
+        self.sent.append(list(messages))
+        chars = sum(_message_chars(m) for m in messages)
+        chars += len(json.dumps(tools)) if tools else 0
+        self.last_prompt_tokens = int(chars / self.ratio)
+        return {"role": "assistant", "content": "ok [[decision:done]]"}
+
+
+class TestContextBudget:
+    """
+    LEAN-LOOP-15. history_limit counts messages, so 47 long ones overflowed a
+    32k window: "request (33547 tokens) exceeds the available context size
+    (32768 tokens)", and every later message in that channel failed the same
+    way. The budget drops the oldest history before the request is sent.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _workspace(self, tmp_path):
+        self.tmp_path = tmp_path
+
+    def _loop(self, client, **kwargs):
+        skills = SkillRegistry(root=str(self.tmp_path / "skills"))
+        (self.tmp_path / "skills").mkdir(exist_ok=True)
+        tools = LeanToolRegistry(skills, workspace=str(self.tmp_path / "ws"))
+        kwargs.setdefault("history_limit", 1000)
+        return LeanLoop(client=client, tools=tools, skills=skills,
+                        tools_approval_required=False, **kwargs)
+
+    @staticmethod
+    def _chat(count, size):
+        return [{"role": "user" if i % 2 == 0 else "assistant",
+                 "content": f"m{i} " + "x" * size} for i in range(count)]
+
+    @staticmethod
+    def _run(loop, text="next question", session="s"):
+        return list(loop.run(text, session))
+
+    def test_a_small_prompt_is_sent_whole(self):
+        client = _BudgetClient(window=40000)
+        loop = self._loop(client)
+        loop._history["s"] = self._chat(10, 1000)
+        self._run(loop)
+        assert len(client.sent[0]) == 1 + 10 + 1          # system, history, query
+        assert loop._history["s"][0]["content"].startswith("m0 ")
+
+    def test_an_oversized_history_loses_its_oldest_messages(self):
+        client = _BudgetClient(window=40000, max_tokens=4000)
+        loop = self._loop(client)
+        loop._history["s"] = self._chat(60, 3500)          # ~60k tokens
+        events = self._run(loop)
+
+        notes = [e.text for e in events if e.kind == "status" and "dropped" in e.text]
+        assert notes and "of 40,000 tokens" in notes[0]
+        sent = client.sent[0]
+        assert sent[0]["role"] == "system"
+        assert sent[-1]["content"] == "next question"       # the turn's question stays
+        assert not any(m["content"].startswith("m0 ") for m in sent[1:])
+        assert sent[-2]["content"].startswith("m59 ")       # the newest history stays
+        # Fits the window the server will enforce, by its own count.
+        assert client.last_prompt_tokens < 40000 - 4000
+
+    def test_it_cuts_deep_so_the_next_turns_keep_their_prefix(self):
+        """A prefix cache is a prefix match: trimming every turn re-reads it all."""
+        client = _BudgetClient(window=40000, max_tokens=4000, ratio=3.5)
+        loop = self._loop(client)
+        loop._history["s"] = self._chat(60, 3500)
+        self._run(loop)
+        first = loop._history["s"][0]
+        for n in range(3):
+            self._run(loop, text=f"short follow-up {n}")
+        assert loop._history["s"][0] is first
+        prefix = len(client.sent[1]) - 1
+        assert all(a is b for a, b in zip(client.sent[1][1:prefix], client.sent[3][1:prefix]))
+
+    def test_the_cut_is_kept_in_the_stored_history(self):
+        client = _BudgetClient(window=40000)
+        loop = self._loop(client)
+        loop._history["s"] = self._chat(60, 3500)
+        self._run(loop)
+        assert len(loop._history["s"]) < 30
+        assert loop.context_report()["sessions"][0]["prompt_tokens"] < 36000
+
+    def test_the_turns_own_question_is_never_dropped(self):
+        client = _BudgetClient(window=40000)
+        loop = self._loop(client)
+        loop._history["s"] = self._chat(4, 100)
+        huge = "q" * 200000                                 # over the window alone
+        self._run(loop, text=huge)
+        assert client.sent[0][-1]["content"] == huge
+
+    def test_the_kept_history_is_a_valid_tool_chain(self):
+        client = _BudgetClient(window=40000)
+        loop = self._loop(client)
+        history = []
+        for i in range(30):
+            history.append({"role": "user", "content": f"u{i} " + "x" * 2000})
+            history.append({"role": "assistant", "content": "",
+                            "tool_calls": [{"id": f"c{i}", "type": "function",
+                                            "function": {"name": "read_file",
+                                                         "arguments": "{}"}}]})
+            history.append({"role": "tool", "tool_call_id": f"c{i}",
+                            "content": "y" * 2500})
+        loop._history["s"] = history
+        self._run(loop)
+        sent = client.sent[0]
+        assert len(sent) < 1 + len(history) + 1
+        assert sent[1]["role"] != "tool"
+        assert _tool_chain_valid(sent[1:])
+
+    def test_the_server_is_asked_its_window_once(self):
+        client = _BudgetClient(window=40000)
+        loop = self._loop(client)
+        for n in range(3):
+            self._run(loop, text=f"q{n}")
+        assert client.probes == 1
+        assert loop.context_report()["context_window"] == 40000
+
+    def test_a_server_that_does_not_say_is_not_asked_every_call(self):
+        client = _BudgetClient(window=None)
+        loop = self._loop(client)
+        loop._history["s"] = self._chat(60, 3500)
+        for n in range(3):
+            self._run(loop, text=f"q{n}")
+        assert client.probes == 1
+        # No window known: history_limit is the only bound, as before.
+        assert len(client.sent[0]) == 1 + 60 + 1
+
+    def test_a_configured_window_wins_and_skips_the_probe(self):
+        client = _BudgetClient(window=1000000)
+        loop = self._loop(client, context_window=40000)
+        loop._history["s"] = self._chat(60, 3500)
+        self._run(loop)
+        assert client.probes == 0
+        assert len(client.sent[0]) < 1 + 60 + 1
+
+    def test_the_tokens_per_character_are_learned_from_the_server(self):
+        client = _BudgetClient(window=40000, ratio=2.0)
+        loop = self._loop(client)
+        self._run(loop)
+        assert loop._chars_per_token == pytest.approx(2.0, rel=0.01)
+        report = loop.context_report()
+        assert report["chars_per_token"] == pytest.approx(2.0, rel=0.01)
+
+    def test_a_dense_tokenizer_trims_earlier(self):
+        """At 2 chars/token the same history is twice the tokens."""
+        client = _BudgetClient(window=40000, ratio=2.0)
+        loop = self._loop(client)
+        self._run(loop, text="warm up")                   # learns the ratio
+        loop._history["s"] = self._chat(30, 2000)          # ~60k chars: ~30k tokens at 2
+        self._run(loop)
+        assert len(client.sent[-1]) < 1 + 30 + 1
+        assert client.last_prompt_tokens < 36000
+
+    def test_a_backend_without_the_probe_leaves_the_budget_off(self):
+        """A MagicMock's discover_context_window() returns a MagicMock, not a size."""
+        sent = []
+        client = MagicMock()
+        client.chat.side_effect = lambda messages, tools=None: (
+            sent.append(list(messages))
+            or {"role": "assistant", "content": "ok [[decision:done]]"})
+        loop = self._loop(client)
+        loop._history["s"] = self._chat(60, 3500)
+        self._run(loop)
+        assert loop.context_report()["context_window"] is None
+        assert len(sent[0]) == 1 + 60 + 1
+
+    def test_the_reply_keeps_its_room(self):
+        loop = self._loop(_BudgetClient(max_tokens=8000))
+        assert loop._budget(32768) == 32768 - 8000
+        # but never more than a quarter of the window
+        assert loop._budget(16000) == 12000
+        loop = self._loop(_BudgetClient(max_tokens=None))
+        assert loop._budget(32768) == 32768 - 4096
+
+
+class TestContextWindowDiscovery:
+    """LeanLLMClient.discover_context_window against vLLM and llama.cpp shapes."""
+
+    @staticmethod
+    def _client(base="http://srv:8000/v1", model="m"):
+        from declarative_agent_sdk.agents.lean.runtime.llm import LeanLLMClient
+        return LeanLLMClient(model=model, api_key="k", base_url=base)
+
+    @staticmethod
+    def _serve(monkeypatch, routes):
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        import io
+        asked = []
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def urlopen(req, timeout=None):
+            url = req.full_url
+            asked.append(url)
+            if url not in routes:
+                raise llm.urllib.error.HTTPError(url, 404, "nf", {}, io.BytesIO(b""))
+            return _Resp(json.dumps(routes[url]).encode())
+
+        monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+        return asked
+
+    def test_vllm_reports_max_model_len(self, monkeypatch):
+        self._serve(monkeypatch, {"http://srv:8000/v1/models": {"data": [
+            {"id": "other", "max_model_len": 8192},
+            {"id": "m", "max_model_len": 65536}]}})
+        assert self._client().discover_context_window() == 65536
+
+    def test_llama_cpp_reports_the_slot_context(self, monkeypatch):
+        """Its /v1/models has only n_ctx_train, which is not the enforced limit."""
+        asked = self._serve(monkeypatch, {
+            "http://srv:8000/v1/models": {"data": [
+                {"id": "m", "meta": {"n_ctx_train": 262144}}]},
+            "http://srv:8000/props": {"default_generation_settings": {"n_ctx": 32768}},
+        })
+        assert self._client().discover_context_window() == 32768
+        assert asked[-1] == "http://srv:8000/props"
+
+    def test_a_hosted_api_is_not_known(self, monkeypatch):
+        self._serve(monkeypatch, {"http://srv:8000/v1/models": {"data": [{"id": "m"}]}})
+        assert self._client().discover_context_window() is None
+
+    def test_an_unreachable_server_is_not_known(self, monkeypatch):
+        from declarative_agent_sdk.agents.lean.runtime import llm
+
+        def down(*args, **kwargs):
+            raise llm.urllib.error.URLError("refused")
+
+        monkeypatch.setattr(llm.urllib.request, "urlopen", down)
+        assert self._client().discover_context_window() is None
+
+    def test_the_prompt_count_comes_from_usage(self, monkeypatch):
+        self._serve(monkeypatch, {"http://srv:8000/v1/chat/completions": {
+            "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+            "usage": {"prompt_tokens": 1234, "completion_tokens": 5}}})
+        client = self._client()
+        client.chat([{"role": "user", "content": "hi"}])
+        assert client.last_prompt_tokens == 1234
+
+
+class TestNetworkRetry:
+    """
+    LEAN-LLM-8. The agent's resolver stopped answering for 10-15 s and the
+    turn ended with "Temporary failure in name resolution" — one blip, the
+    whole turn lost.
+    """
+
+    @staticmethod
+    def _client():
+        from declarative_agent_sdk.agents.lean.runtime.llm import LeanLLMClient
+        return LeanLLMClient(model="m", api_key="k", base_url="http://srv:8000/v1")
+
+    @staticmethod
+    def _script(monkeypatch, outcomes):
+        """Each call to urlopen takes the next outcome: an exception or a reply."""
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        import io
+        calls, pauses = [], []
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return _Resp(json.dumps(outcome).encode())
+
+        monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+        monkeypatch.setattr(llm, "_sleep", pauses.append)
+        return calls, pauses
+
+    _OK = {"choices": [{"message": {"role": "assistant", "content": "hi"}}]}
+
+    @staticmethod
+    def _dns():
+        import socket
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        return llm.urllib.error.URLError(
+            socket.gaierror(-3, "Temporary failure in name resolution"))
+
+    def test_a_failed_lookup_is_retried(self, monkeypatch):
+        calls, pauses = self._script(monkeypatch, [self._dns(), self._OK])
+        assert self._client().chat([{"role": "user", "content": "x"}])["content"] == "hi"
+        assert len(calls) == 2
+        assert pauses == [2.0]
+
+    def test_a_dropped_connection_is_retried(self, monkeypatch):
+        import http.client
+        calls, pauses = self._script(monkeypatch, [
+            http.client.RemoteDisconnected("closed"), ConnectionResetError(), self._OK])
+        assert self._client().chat([{"role": "user", "content": "x"}])["content"] == "hi"
+        assert pauses == [2.0, 5.0]
+
+    def test_it_gives_up_with_a_readable_error(self, monkeypatch):
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        calls, pauses = self._script(monkeypatch, [self._dns(), self._dns(), self._dns()])
+        with pytest.raises(llm.LLMError) as excinfo:
+            self._client().chat([{"role": "user", "content": "x"}])
+        assert "name resolution" in str(excinfo.value)
+        assert len(calls) == 3 and pauses == [2.0, 5.0]
+
+    def test_a_dropped_connection_that_persists_is_an_llm_error(self, monkeypatch):
+        """It used to escape chat() as a bare ConnectionResetError."""
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        self._script(monkeypatch, [ConnectionResetError()] * 3)
+        with pytest.raises(llm.LLMError):
+            self._client().chat([{"role": "user", "content": "x"}])
+
+    def test_a_connect_timeout_is_still_not_retried(self, monkeypatch):
+        from declarative_agent_sdk.agents.lean.runtime import llm
+        calls, pauses = self._script(monkeypatch, [
+            llm.urllib.error.URLError(TimeoutError("timed out")), self._OK])
+        with pytest.raises(llm.LLMError):
+            self._client().chat([{"role": "user", "content": "x"}])
+        assert len(calls) == 1 and pauses == []
