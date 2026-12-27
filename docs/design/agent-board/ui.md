@@ -160,6 +160,11 @@ and form templates.
   says when it was last checked ("checked 2m ago", or "never checked").
 - AC-UI-MACH-1: The Machines tab shows, per machine, whether `npx` and `uvx`
   were found by the last probe (MCP-BOARD-4).
+- AC-UI-MACH-3: **Copy board SSH key** on the Machines tab copies the board's
+  public key (`GET /api/board-key`) for a machine's `authorized_keys`. On plain
+  http, where the async clipboard is unavailable, it falls back to
+  `execCommand('copy')`; if that fails too, or there is no key, a dialog shows
+  the key to copy by hand, or where the board looked and how to make one.
 
 **Rules — Logs:**
 

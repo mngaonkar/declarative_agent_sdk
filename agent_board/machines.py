@@ -214,6 +214,56 @@ class MachineError(RuntimeError):
         return f"{self}\n{self.stderr}".strip()
 
 
+def _identity_files() -> List[str]:
+    """
+    The keys this process's ssh would offer, in its order.
+
+    ``ssh -G`` prints the resolved client config without connecting, so this
+    honours ~/.ssh/config (the Docker image points it at the data volume) and
+    falls back to ssh's own defaults (~/.ssh/id_ed25519, ...).
+    """
+    try:
+        result = subprocess.run(
+            ["ssh", "-G", "agent-board-machine"], capture_output=True, text=True,
+            timeout=10, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    files = []
+    for line in result.stdout.splitlines():
+        name, _, value = line.partition(" ")
+        if name.lower() == "identityfile" and value.strip():
+            files.append(value.strip())
+    return files
+
+
+def board_public_key() -> Dict[str, Any]:
+    """
+    The public half of the key the board signs in to machines with.
+
+    Only ``<identity>.pub`` files are read; a private key is never opened.
+    Returns ``key`` (one authorized_keys line), ``path`` and ``comment``, or an
+    empty ``key`` with the paths tried and how to make one.
+    """
+    tried = []
+    for identity in _identity_files():
+        path = Path(os.path.expanduser(identity) + ".pub")
+        tried.append(str(path))
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        line = text.splitlines()[0].strip() if text else ""
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].startswith(("ssh-", "ecdsa-", "sk-")):
+            return {"key": line, "path": str(path), "comment": " ".join(parts[2:])}
+    return {
+        "key": "", "path": "", "comment": "", "tried": tried,
+        "hint": "The board has no SSH key yet. Make one on the board's host with "
+                "ssh-keygen -t ed25519 (in Docker, see packaging/docker/agent-board/README.md).",
+    }
+
+
 def installer_paths() -> Dict[str, Path]:
     """
     Locate install.sh / uninstall.sh.

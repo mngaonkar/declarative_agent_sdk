@@ -109,6 +109,7 @@ stream and the static UI.
 | Method | Path | What |
 |---|---|---|
 | GET | `/`, `/healthz`, `/api/state` | UI, health, full board state |
+| GET | `/api/board-key` | the board's SSH public key (AC-MACH-17) |
 | POST | `/api/machines` | register a machine (probes it) |
 | DELETE | `/api/machines/{id}` | forget a machine |
 | POST | `/api/machines/{id}/test`, `/refresh`, `/interfaces` | probe; re-read its agents; re-read its addresses |

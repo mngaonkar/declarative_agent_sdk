@@ -85,6 +85,9 @@ docker compose exec board cat .agent-board/ssh/id_ed25519.pub   # append to ~/.s
 When you register a machine, leave its SSH key empty: the board's own key is
 the default (`ssh_config`).
 
+**Copy board SSH key** on the board's Machines screen copies the same public
+key, so you can skip the `cat`.
+
 Open `http://<AGENT_BOARD_HOST>:8900` and sign in with the token from `.env`.
 
 ## Update

@@ -30,7 +30,7 @@ const el = (tag, cls, text) => {
  * process started. Edit the tree without restarting and the new board asks the
  * old server for routes it does not have — which it answers with a bare 404.
  */
-const EXPECTS_API = 36;
+const EXPECTS_API = 37;
 
 /** An agent's address on the board. The bare name is unique only per machine. */
 const fqn = (agent) => agent.qualified || `${agent.name}.${agent.machine_name}`;
@@ -2215,6 +2215,59 @@ function openMcpEditor(server, prefill = null) {
 
 $('#new-mcp').onclick = () => openMcpEditor(null);
 $('#check-machines').onclick = () => refreshMachines(true);
+
+/*
+ * Copy text. navigator.clipboard needs a secure context (https or localhost),
+ * and the board is usually plain http on a tailnet name, so fall back to a
+ * selected textarea and execCommand. Returns whether either worked.
+ */
+async function copyText(text) {
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* fall back */ }
+  }
+  const area = el('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { copied = false; }
+  area.remove();
+  return copied;
+}
+
+// The key in a box with the command that authorizes it: shown when the copy
+// did not work, or when there is no key to copy.
+function showBoardKey(info) {
+  const box = el('div', 'form');
+  if (!info.key) {
+    box.append(el('p', 'note', info.hint || 'The board has no SSH key.'));
+    if (info.tried?.length) box.append(el('p', 'note', `Looked for: ${info.tried.join(', ')}`));
+  } else {
+    box.append(el('p', 'note', 'Append this line to ~/.ssh/authorized_keys on each machine:'));
+    const area = el('textarea', 'board-key');
+    area.value = info.key;
+    area.readOnly = true;
+    area.rows = 4;
+    area.onfocus = () => area.select();
+    box.append(area);
+    box.append(el('p', 'note', `From ${info.path}`));
+  }
+  openModal('Board SSH key', box);
+}
+
+$('#copy-board-key').onclick = async () => {
+  let info;
+  try { info = await api('/api/board-key'); } catch (error) { toast(error.message, true); return; }
+  if (info.key && await copyText(info.key)) {
+    toast(`Copied the board's SSH key${info.comment ? ` (${info.comment})` : ''} — ` +
+          'append it to ~/.ssh/authorized_keys on the machine');
+  } else {
+    showBoardKey(info);
+  }
+};
 $('#browse-mcp').onclick = () => browseRegistry();
 
 const httpLink = (url, text) => {
