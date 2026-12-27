@@ -76,5 +76,13 @@ supervisord. A thin wrapper over [install.sh](../deploy.md).
   `LookupError` (404).
 - AC-MACH-16: `delete_agent` runs `uninstall.sh` (with `--purge` when asked).
 
+**Rules — the board's own key:**
+
+- AC-MACH-17: `board_public_key()` returns the public key the board signs in
+  with: the first identity file that `ssh -G` lists (so `~/.ssh/config` is
+  honoured, as in the Docker image) whose `.pub` holds a key line. Only `.pub`
+  files are read, never a private key. With none it returns an empty `key`,
+  the paths `tried` and a `hint` to make one; no `ssh` is the same, not an error.
+
 **Tests:** `tests/test_agent_board.py`, `tests/test_board_logs.py`,
-`tests/test_wheel_staging.py`, `tests/test_build_info.py`.
+`tests/test_wheel_staging.py`, `tests/test_build_info.py`, `tests/test_board_key.py`.

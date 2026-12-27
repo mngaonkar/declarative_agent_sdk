@@ -601,3 +601,4 @@ td.agent-name.tinted { font-weight: 600; }
 .head-field.check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .head-field.check input { width: auto; margin: 0; }
 .head-field[hidden] { display: none; }
+.board-key { width: 100%; font: 12px var(--mono); word-break: break-all; }

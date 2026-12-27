@@ -131,6 +131,12 @@ A target needs only SSH key access and [`uv`](https://astral.sh/uv) — that is
 not a preference, pip cannot resolve the SDK's dependency set at all. Register
 "this machine" with no SSH at all by ticking **This machine**.
 
+The board signs in with its own SSH key, so each machine must authorize it.
+**Copy board SSH key** on the Machines screen copies the public half; append it
+to `~/.ssh/authorized_keys` on the machine (as the SSH user you register).
+`Permission denied (publickey)` when registering or deleting means that step
+was missed on that machine.
+
 On first use the driver stages `install.sh` and `uninstall.sh` under
 `~/.agent-board/bin` (mode 700) and runs them there. Nothing is installed as
 root; supervisord, its config and its socket all belong to the SSH user.

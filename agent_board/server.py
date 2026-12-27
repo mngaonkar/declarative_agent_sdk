@@ -47,7 +47,7 @@ from declarative_agent_sdk.agent_board import model_entries
 from declarative_agent_sdk.agent_board import uploads as board_uploads
 from declarative_agent_sdk.agent_board.vault import Vault, VaultError
 from declarative_agent_sdk.agent_board.machines import (
-    MachineDriver, MachineError, key_name_for,
+    MachineDriver, MachineError, board_public_key, key_name_for,
 )
 from declarative_agent_sdk.agent_board.router import ChannelRouter, EventBus
 from declarative_agent_sdk.agent_board.store import Store, running_from_checkout
@@ -583,6 +583,11 @@ def create_app(cp: "ControlPlane") -> Starlette:
         machine = store.machine(int(machine["id"])) or machine
         bus.publish({"type": "machines"})
         return JSONResponse({"machine": machine, "probe": probe})
+
+    @guard
+    async def board_key(request: Request) -> Response:
+        """The board's SSH public key, to authorize on a machine."""
+        return JSONResponse(await in_thread(board_public_key), headers=NO_STALE)
 
     @guard
     async def test_machine(request: Request) -> Response:
@@ -2261,6 +2266,7 @@ def create_app(cp: "ControlPlane") -> Starlette:
         Route("/", index),
         Route("/healthz", healthz),
         Route("/api/state", get_state),
+        Route("/api/board-key", board_key),
         Route("/api/machines", add_machine, methods=["POST"]),
         Route("/api/machines/{machine_id:int}", delete_machine, methods=["DELETE"]),
         Route("/api/machines/{machine_id:int}/test", test_machine, methods=["POST"]),
